@@ -5,13 +5,14 @@ from keira.fal_gateway import GatewayError
 from keira.lora import LoraInfo
 
 
-def render(gateway, character: Character, lora: LoraInfo, scene: Scene, out_path: Path) -> Path:
+def render(gateway, character: Character, lora: LoraInfo, scene: Scene, out_path: Path, *, image_size: str = "portrait_4_3"
+) -> Path:
     result = gateway.run(
         "lora_render",
         {
             "prompt": build_prompt(character, scene, use_trigger=True),
             "loras": [{"path": lora.url, "scale": 1.0}],
-            "image_size": "portrait_4_3",
+            "image_size": image_size,
             "num_images": 1,
             "output_format": "png",
             "enable_safety_checker": True,
