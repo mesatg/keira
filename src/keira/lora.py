@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import zipfile
@@ -20,7 +21,13 @@ class LoraInfo(BaseModel):
     image_count: int
 
 
-def train_lora(gateway, train_dir: Path, trigger_word: str, lora_file: Path = LORA_FILE) -> LoraInfo:
+def train_lora(
+    gateway, train_dir: Path, trigger_word: str, lora_file: Path = LORA_FILE, *, force: bool = False
+) -> LoraInfo:
+    if Path(lora_file).exists() and not force:
+        raise FileExistsError(
+            f"{lora_file} already exists; training is paid, `--force` retrains"
+        )
     pngs = sorted(Path(train_dir).glob("*.png"))
     if not MIN_IMAGES <= len(pngs) <= MAX_IMAGES:
         raise ValueError(
@@ -52,7 +59,8 @@ def train_lora(gateway, train_dir: Path, trigger_word: str, lora_file: Path = LO
         lora_url = result["diffusers_lora_file"]["url"]
     except (KeyError, TypeError):
         keys = sorted(result) if isinstance(result, dict) else type(result).__name__
-        raise GatewayError(f"unexpected training result: keys={keys}") from None
+        raw = json.dumps(result, default=str)[:2000]
+        raise GatewayError(f"unexpected training result: keys={keys} raw={raw}") from None
 
     info = LoraInfo(
         url=lora_url,
