@@ -1,0 +1,103 @@
+from datetime import date, time
+
+import pytest
+from fakes import FakeClaude
+
+from keira.character import Scene, load_character
+from keira.claude_gateway import ClaudeError
+from keira.content import DayPlan, PlannedItem, WeeklyArc
+from keira.planner import build_system_prompt, plan_day, plan_week
+
+MON = date(2026, 10, 26)
+TUE = date(2026, 10, 27)
+ARC = WeeklyArc(week_start=MON, title="The thrift jacket hunt", beats=[f"beat {i}" for i in range(7)])
+
+
+def scene() -> Scene:
+    return Scene(
+        setting="sunny Koreatown street", outfit="denim jacket", lighting="soft morning light",
+        framing="medium shot", expression="half-smile",
+    )
+
+
+def story(i: int, t: time) -> PlannedItem:
+    return PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=scene(), overlay_text="hi")
+
+
+def valid_plan(d: date, feed: bool) -> DayPlan:
+    items = [
+        story(1, time(8, 30)), story(2, time(12, 0)), story(3, time(16, 0)), story(4, time(20, 0)),
+    ]
+    if feed:
+        items.append(PlannedItem(id="feed", kind="feed", la_time=time(12, 0), scene=scene(),
+                                 caption="hello #virtualcreator"))
+    return DayPlan(date=d, arc_beat="beat 0", items=items, life_log_entry="wore the denim jacket")
+
+
+def invalid_plan(d: date) -> DayPlan:
+    p = valid_plan(d, True)
+    p.items = p.items[:2]
+    return p
+
+
+LOG = [(date(2026, 10, 25), "NEWEST: found a green scarf"), (date(2026, 10, 24), "older entry")]
+
+
+def user_text(call) -> str:
+    c = call["content"]
+    return c if isinstance(c, str) else " ".join(b.get("text", "") for b in c)
+
+
+def test_plan_day_passes_context():
+    claude = FakeClaude([valid_plan(MON, True)])
+    out = plan_day(claude, load_character(), MON, ARC, LOG, "sunny, 18–27°C")
+    assert out.date == MON
+    call = claude.calls[0]
+    assert call["kind"] == "plan_day" and call["effort"] == "high" and call["schema"] is DayPlan
+    text = user_text(call)
+    assert "Monday 2026-10-26" in text
+    assert "feed day: yes" in text
+    assert "beat 0" in text and ARC.title in text
+    assert "sunny, 18–27°C" in text
+    assert "NEWEST: found a green scarf" in text
+    assert "morning" in text and "evening" in text
+
+
+def test_plan_day_non_feed_day_and_unknown_weather():
+    claude = FakeClaude([valid_plan(TUE, False)])
+    plan_day(claude, load_character(), TUE, ARC, [], None)
+    text = user_text(claude.calls[0])
+    assert "feed day: no" in text
+    assert "unknown" in text
+
+
+def test_plan_day_retries_once_on_invalid():
+    claude = FakeClaude([invalid_plan(MON), valid_plan(MON, True)])
+    out = plan_day(claude, load_character(), MON, ARC, LOG, None)
+    assert out.date == MON
+    assert len(claude.calls) == 2
+    assert "need 4-6 stories, got 2" in user_text(claude.calls[1])
+
+
+def test_plan_day_gives_up_after_second_invalid():
+    claude = FakeClaude([invalid_plan(MON), invalid_plan(MON)])
+    with pytest.raises(ClaudeError, match="invalid plan"):
+        plan_day(claude, load_character(), MON, ARC, LOG, None)
+    assert len(claude.calls) == 2
+
+
+def test_plan_week():
+    claude = FakeClaude([ARC])
+    out = plan_week(claude, load_character(), MON, LOG)
+    assert out == ARC
+    call = claude.calls[0]
+    assert call["kind"] == "plan_week" and call["effort"] == "high" and call["schema"] is WeeklyArc
+    assert "2026-10-26" in user_text(call) and "NEWEST" in user_text(call)
+
+
+def test_system_prompt_is_stable():
+    c = load_character()
+    a, b = build_system_prompt(c), build_system_prompt(c)
+    assert a == b
+    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "60"):
+        assert needle in a
