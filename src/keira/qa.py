@@ -48,6 +48,7 @@ def _scene_text(item: PlannedItem) -> str:
         f"- lighting: {s.lighting}\n"
         f"- framing: {s.framing}\n"
         f"- expression: {s.expression}\n"
+        f"- earrings: {s.earrings}\n"
         "Check the candidate against the reference and this scene."
     )
 
