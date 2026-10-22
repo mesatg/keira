@@ -49,6 +49,7 @@ def test_check_image_builds_two_images_then_text(tmp_path):
     assert blocks[1]["source"]["data"] == base64.standard_b64encode(b"CANDBYTES").decode("ascii")
     assert "sunny Koreatown street" in blocks[2]["text"]
     assert "denim jacket" in blocks[2]["text"]
+    assert "- earrings: thin silver hoop earrings" in blocks[2]["text"]
 
 
 def test_candidate_media_type_by_suffix(tmp_path):
@@ -75,6 +76,20 @@ def test_system_prompt_mentions_key_rules():
     assert "beauty mark" in QA_SYSTEM
     assert "viewer's right" in QA_SYSTEM
     assert "passed" in QA_SYSTEM
+    for word in ("text", "left_cheek", "not_visible", "ear cuff"):
+        assert word in QA_SYSTEM
+
+
+def test_right_cheek_forces_fail_and_mirror_issue(tmp_path):
+    ref = tmp_path / "ref.webp"
+    cand = tmp_path / "cand.png"
+    ref.write_bytes(b"r")
+    cand.write_bytes(b"c")
+    claude = FakeClaude([result(passed=True, beauty_mark="right_cheek", issues=[])])
+    out = check_image(claude, ref, cand, item())
+    assert out.passed is False
+    assert out.issues == ["beauty mark on wrong cheek"]
+    assert only_mirror_issue(out) is True
 
 
 @pytest.mark.parametrize(

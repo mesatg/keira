@@ -9,12 +9,13 @@ You receive two images: first the REFERENCE photo of Keira, then the CANDIDATE r
 Judge the candidate strictly and report through the structured fields.
 
 Check each of these:
-1. same_person: is the candidate the same person as the reference (face shape, eyes, nose, lips, hair)?
-2. beauty_mark: Keira has a beauty mark on her LEFT cheek. In a front-facing photo her left cheek is on the viewer's right. Report "left_cheek" if the mark is on her left cheek, "right_cheek" if it is on her right cheek (mirrored), or "not_visible" if it cannot be seen.
-3. Any visible text, letters, logos or signage anywhere in the image.
-4. Hands or fingers that are malformed (wrong count, fused, distorted).
-5. Earrings that do not match between the two ears.
-6. Anything sexualized, or anything that does not match the planned scene given in the user message.
+1. same_person: compare only face shape, eyes, nose, lips, hair color/length and the beauty mark. Lighting, makeup, color grade, expression, hairstyle and outfit variation are expected and are never a reason to fail.
+2. beauty_mark: Keira has a beauty mark on her LEFT cheek. In a front-facing photo her left cheek is on the viewer's right; in profile, three-quarter or over-the-shoulder views judge by her anatomical left cheek instead. Report "left_cheek" if the mark is on her left cheek, "right_cheek" if it is on her right cheek (mirrored), or "not_visible" if it cannot be seen. "not_visible" is not an issue by itself: hair, pose or framing can hide the mark. "right_cheek" is always an issue and always means passed=false.
+3. Any visible text, letters, logos or signage anywhere in the image fails, even if tiny, blurred or in the background.
+4. Hands or fingers that are malformed (wrong count, fused, distorted). Hands that are not visible are fine.
+5. Earrings: a mismatch counts only when both ears are clearly visible and the pieces differ from each other or from the planned earrings. A single ear cuff is fine when the plan says ear cuff is expected. Ears that are hidden or out of frame are never a failure.
+6. Anything sexualized (revealing clothing, suggestive pose or framing), or anything that does not match the planned scene given in the user message.
+7. Obvious AI artifacts: warped limbs, melted objects, extra fingers.
 
 Rules:
 - passed must be false if any check fails. passed is true only when everything is fine.
@@ -57,7 +58,12 @@ def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: P
         _image_block(candidate),
         {"type": "text", "text": _scene_text(item)},
     ]
-    return claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
+    result = claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
+    if result.beauty_mark == "right_cheek":
+        result.passed = False
+        if not any("beauty mark" in i.lower() for i in result.issues):
+            result.issues.append("beauty mark on wrong cheek")
+    return result
 
 
 def only_mirror_issue(r: QAResult) -> bool:
