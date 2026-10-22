@@ -1,0 +1,52 @@
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel
+
+from keira.config import CHARACTER_FILE
+
+
+class Scene(BaseModel):
+    setting: str
+    outfit: str
+    lighting: str
+    framing: str
+    expression: str
+    earrings: str = "thin silver hoop earrings"
+
+
+class Character(BaseModel):
+    name: str
+    full_name: str
+    korean_name: str
+    age: int
+    trigger_word: str
+    fixed_traits: list[str]
+    style_suffix: str
+    safety_suffix: str
+    persona: dict[str, str]
+
+
+def load_character(path: Path = CHARACTER_FILE) -> Character:
+    with path.open(encoding="utf-8") as f:
+        return Character(**yaml.safe_load(f))
+
+
+def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
+    parts: list[str] = []
+    if use_trigger:
+        parts.append(f"photo of {c.trigger_word} woman")
+    parts.extend(c.fixed_traits)
+    parts.extend(
+        [
+            scene.framing,
+            scene.expression,
+            scene.outfit,
+            scene.earrings,
+            scene.setting,
+            scene.lighting,
+            c.style_suffix,
+            c.safety_suffix,
+        ]
+    )
+    return ", ".join(parts)
