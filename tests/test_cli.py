@@ -101,3 +101,16 @@ def test_cli_budget_needs_no_keys(capsys, monkeypatch, tmp_path):
     assert main(["budget"]) == 0
     out = capsys.readouterr().out
     assert "today: $0.00" in out and "this month: $0.00" in out
+
+
+def test_cli_week_plan_blocked_by_cap(capsys, monkeypatch, tmp_path):
+    import json
+    from datetime import timezone
+
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    ts = datetime(2026, 10, 26, 18, 0, tzinfo=timezone.utc).isoformat()
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts, "usd": 4.99}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "_make_claude", lambda settings: object())
+    assert main(["week", "plan", "--date", "2026-10-26"]) == 2
+    assert "budget cap" in capsys.readouterr().err

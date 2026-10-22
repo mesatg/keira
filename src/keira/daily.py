@@ -29,12 +29,19 @@ from keira.weather import la_forecast
 MAX_ATTEMPTS = 3
 RENDER_ESTIMATE = 0.035
 QA_ESTIMATE = 0.03
+PLAN_WEEK_ESTIMATE = 0.10
+PLAN_DAY_ESTIMATE = 0.15
 
 MONTHS_TR = (
     "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
     "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
 )
 WEEKDAYS_TR = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+
+
+def ensure_can_plan(guard: BudgetGuard, d: date, usd: float, kind: str) -> None:
+    if not guard.can_spend(d, usd, kind):
+        raise ClaudeError("daily budget cap reached before planning")
 
 
 @dataclass
@@ -62,14 +69,18 @@ def _produce(item, d, *, fal, claude, settings, character, lora, guard) -> tuple
     final = item_path(settings.data_dir, d, item.id, "final")
     size = "portrait_16_9" if item.kind == "story" else "portrait_4_3"
     last = "no attempt"
+    reuse_raw = raw.exists()  # paid earlier (interrupted run / QA was budget-blocked)
     for _ in range(MAX_ATTEMPTS):
-        if not guard.can_spend(d, RENDER_ESTIMATE, "render"):
-            return "skipped", ""
-        try:
-            render(fal, character, lora, item.scene, raw, image_size=size)
-        except GatewayError as e:
-            last = f"render failed: {e}"
-            continue
+        if reuse_raw:
+            reuse_raw = False
+        else:
+            if not guard.can_spend(d, RENDER_ESTIMATE, "render"):
+                return "skipped", ""
+            try:
+                render(fal, character, lora, item.scene, raw, image_size=size)
+            except GatewayError as e:
+                last = f"render failed: {e}"
+                continue
         if not guard.can_spend(d, QA_ESTIMATE, "qa"):
             return "skipped", ""
         try:
@@ -93,10 +104,12 @@ def run_day(d: date, *, fal, claude, settings, character, lora, guard: BudgetGua
     ws = week_start(d)
     arc = load_arc(data_dir, ws)
     if arc is None:
+        ensure_can_plan(guard, d, PLAN_WEEK_ESTIMATE, "plan_week")
         arc = plan_week(claude, character, ws, recent_life_log(data_dir, ws))
         save_arc(data_dir, arc)
     plan = load_plan(data_dir, d)
     if plan is None:
+        ensure_can_plan(guard, d, PLAN_DAY_ESTIMATE, "plan_day")
         plan = plan_day(claude, character, d, arc, recent_life_log(data_dir, d), la_forecast(d))
         save_plan(data_dir, plan)
 
@@ -105,6 +118,9 @@ def run_day(d: date, *, fal, claude, settings, character, lora, guard: BudgetGua
     for item in plan.items:
         if statuses.get(item.id, {}).get("status") == "ready":
             report.ready.append(item.id)
+            continue
+        if statuses.get(item.id, {}).get("status") == "failed":
+            report.failed.append((item.id, statuses[item.id].get("note", "")))
             continue
         outcome, note = _produce(
             item, d, fal=fal, claude=claude, settings=settings,

@@ -154,3 +154,71 @@ def test_run_day_planner_failure_writes_nothing(tmp_path, env):
     assert not (tmp_path / "life_log.jsonl").exists()
     assert not list(tmp_path.rglob("*.png"))
     assert fal.calls == []
+
+
+def _fill_ledger(tmp_path):
+    ts = datetime(2026, 10, 26, 18, 0, tzinfo=timezone.utc).isoformat()
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts, "usd": 4.99}) + "\n", encoding="utf-8")
+
+
+def test_planning_blocked_by_daily_cap(tmp_path, env):
+    _fill_ledger(tmp_path)
+    claude = FakeClaude([arc(), make_plan()])
+    with pytest.raises(ClaudeError, match="budget cap"):
+        go(env, claude, FakeGateway(), tmp_path)
+    assert claude.calls == []
+    assert load_plan(tmp_path, MON) is None
+
+
+def test_plan_day_blocked_by_cap_after_arc_exists(tmp_path, env):
+    save_arc(tmp_path, arc())
+    _fill_ledger(tmp_path)
+    claude = FakeClaude([make_plan()])
+    with pytest.raises(ClaudeError, match="budget cap"):
+        go(env, claude, FakeGateway(), tmp_path)
+    assert claude.calls == []
+
+
+def test_existing_raw_is_reused_without_rendering(tmp_path, env):
+    from keira.store import item_path
+
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    raw = item_path(tmp_path, MON, "story_1", "raw")
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (576, 1024), "gray").save(raw, format="PNG")
+    claude = FakeClaude([ok()])
+    fal = FakeGateway()
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert fal.calls == [] and len(claude.calls) == 1
+
+
+def test_failed_items_are_not_retried(tmp_path, env):
+    bad = QAResult(passed=False, same_person=False, beauty_mark="left_cheek", issues=["different face"])
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 3)
+    go(env, FakeClaude([bad, bad, bad]), fal, tmp_path)
+    claude2 = FakeClaude()
+    report = go(env, claude2, fal, tmp_path)
+    assert len(fal.calls) == 3 and claude2.calls == []
+    assert report.failed == [("story_1", "different face")]
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "story_1: different face" in summary
+
+
+def test_render_error_counts_as_one_attempt(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 2, fail_on_call=0)
+    claude = FakeClaude([ok()])
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert len(fal.calls) == 2 and len(claude.calls) == 1
+
+
+def test_qa_error_counts_as_one_attempt(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 2)
+    claude = FakeClaude([ClaudeError("boom"), ok()])
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert len(fal.calls) == 2 and len(claude.calls) == 2

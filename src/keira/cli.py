@@ -7,7 +7,7 @@ from keira.budget import BudgetGuard
 from keira.character import Scene, load_character
 from keira.claude_gateway import ClaudeError, ClaudeGateway
 from keira.config import LORA_FILE, REFERENCE_IMAGE, Settings
-from keira.daily import run_day
+from keira.daily import PLAN_WEEK_ESTIMATE, ensure_can_plan, run_day
 from keira.dataset.contact_sheet import build_contact_sheet
 from keira.dataset.generate import generate_candidates
 from keira.dataset.scenes import all_scenes
@@ -92,6 +92,7 @@ def _week_plan(args, settings: Settings, state: dict) -> None:
     claude = _make_claude(settings)
     arc = load_arc(settings.data_dir, ws)
     if arc is None:
+        ensure_can_plan(_guard(settings), d, PLAN_WEEK_ESTIMATE, "plan_week")
         arc = plan_week(claude, character, ws, recent_life_log(settings.data_dir, ws))
         save_arc(settings.data_dir, arc)
     print(f"week of {ws.isoformat()}: {arc.title}")
@@ -156,7 +157,7 @@ def _dataset_select(args, settings: Settings, state: dict) -> None:
 def _lora_train(args, settings: Settings, state: dict) -> None:
     character = load_character()
     gateway = state["gateway"] = _make_gateway(settings)
-    print("training… this takes several minutes")
+    print("training... this takes several minutes")
     info = train_lora(
         gateway, settings.data_dir / "training", character.trigger_word, force=args.force
     )
