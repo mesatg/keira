@@ -16,7 +16,9 @@ class GenerationReport:
 
 
 def _write_manifest(path: Path, manifest: dict) -> None:
-    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
 
 
 def generate_candidates(
@@ -47,15 +49,31 @@ def generate_candidates(
                     "safety_tolerance": "2",
                 },
             )
-            if result.get("has_nsfw_concepts", [False])[0]:
+            try:
+                url = result["images"][0]["url"]
+                nsfw = result.get("has_nsfw_concepts", [False])[0]
+            except (KeyError, IndexError, TypeError) as e:
+                report.failed.append((i, f"malformed result: {e!r}"))
+                continue
+            if nsfw:
                 report.failed.append((i, "nsfw"))
                 continue
             tmp = out_dir / f"{name}.part"
+            error: GatewayError | None = None
             try:
-                gateway.download(result["images"][0]["url"], tmp)
-                tmp.replace(final)
+                for _ in range(2):
+                    try:
+                        gateway.download(url, tmp)
+                        tmp.replace(final)
+                        error = None
+                        break
+                    except GatewayError as e:
+                        error = e
             finally:
                 tmp.unlink(missing_ok=True)
+            if error is not None:
+                report.failed.append((i, f"download failed: {url}: {error}"))
+                continue
         except GatewayError as e:
             report.failed.append((i, str(e)))
             continue

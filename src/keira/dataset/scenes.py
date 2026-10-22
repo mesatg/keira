@@ -43,6 +43,14 @@ EXPRESSIONS = [
     "gentle closed-lip smile",
     "candid mid-conversation expression",
 ]
+EARRINGS = [
+    "thin silver hoop earrings",
+    "small gold stud earrings",
+    "pearl stud earrings",
+    "small silver drop earrings",
+    "a silver ear cuff",
+    "tiny gold huggie hoop earrings",
+]
 
 
 def dataset_scenes() -> list[Scene]:
@@ -57,6 +65,7 @@ def dataset_scenes() -> list[Scene]:
                     lighting=lighting,
                     framing=framing,
                     expression=EXPRESSIONS[(i * 2 + 1) % len(EXPRESSIONS)],
+                    earrings=EARRINGS[(i * 5 + 2) % len(EARRINGS)],
                 )
             )
     return scenes
