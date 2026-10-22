@@ -5,7 +5,11 @@ from pathlib import Path
 from keira.character import Character, Scene, build_prompt
 from keira.fal_gateway import GatewayError
 
-PROMPT_PREFIX = "Same woman as in the image, keep her face, skin, beauty mark and hair exactly the same. "
+PROMPT_PREFIX = (
+    "Same woman as in the image, keep her face, skin, beauty mark and hair exactly the same. "
+    "Completely replace the background and clothing; do not copy any text, signs or lettering "
+    "from the original image. "
+)
 
 
 @dataclass

@@ -7,7 +7,7 @@ from keira.character import Scene, load_character
 from keira.config import LORA_FILE, REFERENCE_IMAGE, Settings
 from keira.dataset.contact_sheet import build_contact_sheet
 from keira.dataset.generate import generate_candidates
-from keira.dataset.scenes import dataset_scenes
+from keira.dataset.scenes import all_scenes
 from keira.dataset.select import apply_selection, parse_selection
 from keira.fal_gateway import FalGateway, GatewayError
 from keira.lora import load_lora, train_lora
@@ -27,7 +27,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dataset = sub.add_parser("dataset", help="candidate dataset tools")
     dsub = dataset.add_subparsers(dest="action", required=True)
     gen = dsub.add_parser("generate", help="generate candidate images (paid)")
-    gen.add_argument("--count", type=int, default=36)
+    gen.add_argument("--count", type=int, default=36, help="1-36 first batch, up to 48 adds the text-free extra batch")
     sel = dsub.add_parser("select", help="pick training images, e.g. '1,4,7-9'")
     sel.add_argument("selection")
 
@@ -48,7 +48,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _dataset_generate(args, settings: Settings, state: dict) -> None:
     character = load_character()
-    scenes = dataset_scenes()[: args.count]
+    scenes = all_scenes()[: args.count]
     gateway = state["gateway"] = _make_gateway(settings)
     reference_url = gateway.upload(REFERENCE_IMAGE)
     candidates = settings.data_dir / "candidates"
