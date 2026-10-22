@@ -5,6 +5,8 @@ from keira.claude_gateway import ClaudeError
 from keira.content import DayPlan, WeeklyArc, validate_day_plan
 from keira.schedule import FEED_TIME, STORY_SLOTS, is_feed_day
 
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
 
 def build_system_prompt(c: Character) -> str:
     """Stable (no dates) system prompt so it caches across calls."""
@@ -29,20 +31,25 @@ Never put facial features, hair, skin or the beauty mark in any scene field. Sce
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
-- Overlay text (stories only) is casual, in her voice, at most 60 characters.
-- Feed captions are at most 2200 characters, in her voice, and the last thing in the caption is the hashtag #virtualcreator. A caption may mention that she is a virtual creator, naturally and only when it fits.
+- Overlay text (stories only) is casual, in her voice, at most 60 characters. Examples of the voice: "iced americano #2. don't judge", "found it. $12. thrift gods ✨", "LA sunsets hit different". Never repeat overlay phrasing from day to day.
+- Feed captions are at most 2200 characters, in her voice. Structure: a hook line, then 1-3 short lines in her voice, optionally a light question to followers, then up to 4 relevant hashtags, ending with #virtualcreator as the final token. A caption may mention that she is a virtual creator, naturally and only when it fits.
 
 SCENES
 - A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings.
 - She is always fully clothed, tasteful and non-suggestive.
 - No text, signs, logos or readable writing anywhere in the scene (overlay text is added later, never part of the image).
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.
+- Never name a specific restaurant, shop, cafe or brand in overlay text, captions, manual tasks or the life log entry as somewhere she went or something she uses. Neighborhoods and public landmarks only.
 - Keep her recurring places consistent (her Koreatown studio apartment, the vintage shop, her favorite cafe), and vary outfits, locations and light from day to day.
+- Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries unless the beat calls for it. Rotate story formats: outfit check, coffee, commute, thrift find, food, golden-hour walk, evening wind-down, getting ready.
+- Day shape: the day's stories follow the beat as setup (morning), development (midday and afternoon), then payoff or wrap (evening).
+- Pillars: feed items are single images. Across a week, aim for at least one outfit feed post, one LA-spot feed post and one Seoul-vs-LA moment (in overlay text or a caption).
 
 RULES OF CONTENT
 - No product-result claims (she may show an item, never say it worked), no politics, no sensitive topics, no imitating real people.
 - Continuity: follow the weekly arc and today's beat, and build on the recent life log without contradicting it (what she wore, where she was, where the story stands). Reflect LA weather and US holidays or observances that fall on the date.
-- life_log_entry is a short factual note in English for future continuity: outfit, places, where the story stands.
+- life_log_entry is a short factual note in English for future continuity: outfit, places, where the story stands, plus briefly the day's overlay lines so repetition stays visible later.
+- If the weather is "unknown", make no weather claim. Acknowledge holidays or observances lightly, with no religious or political framing, and skip them if unsure.
 
 SCHEDULE (all times are Los Angeles local time)
 Story slots, at least one story in every slot, 4 to 6 stories per day in total:
@@ -71,13 +78,21 @@ def plan_week(claude, character: Character, week_start: date, recent_log: list[t
         "observances that fall in this week.\n\n"
         f"Recent life log (newest first):\n{_format_log(recent_log, 14)}"
     )
-    return claude.parse(
-        "plan_week",
-        system=build_system_prompt(character),
-        content=content,
-        schema=WeeklyArc,
-        effort="high",
+    system = build_system_prompt(character)
+    arc = claude.parse("plan_week", system=system, content=content, schema=WeeklyArc, effort="high")
+    if len(arc.beats) == 7:
+        return arc
+    note = (
+        content
+        + f"\n\nYour previous arc had {len(arc.beats)} beats, but exactly 7 are required "
+        "(Monday to Sunday). Previous arc:\n"
+        + arc.model_dump_json()
+        + "\nReturn a corrected arc."
     )
+    arc = claude.parse("plan_week", system=system, content=note, schema=WeeklyArc, effort="high")
+    if len(arc.beats) != 7:
+        raise ClaudeError(f"invalid arc: need 7 beats, got {len(arc.beats)}")
+    return arc
 
 
 def plan_day(
@@ -88,10 +103,12 @@ def plan_day(
     recent_log: list[tuple[date, str]],
     weather: str | None,
 ) -> DayPlan:
-    beat = arc.beats[d.weekday()] if d.weekday() < len(arc.beats) else ""
+    if d.weekday() >= len(arc.beats):
+        raise ClaudeError(f"invalid arc: no beat for {WEEKDAYS[d.weekday()]} ({len(arc.beats)} beats)")
+    beat = arc.beats[d.weekday()]
     slots = "; ".join(f"{n} {a:%H:%M}-{b:%H:%M}" for n, (a, b) in STORY_SLOTS.items())
     content = (
-        f"Plan the day: {d:%A} {d.isoformat()} (Los Angeles).\n"
+        f"Plan the day: {WEEKDAYS[d.weekday()]} {d.isoformat()} (Los Angeles).\n"
         f"feed day: {'yes' if is_feed_day(d) else 'no'}\n"
         f"Weekly arc: {arc.title}\n"
         f"Today's beat: {beat}\n"
@@ -107,7 +124,9 @@ def plan_day(
         return plan
     note = (
         content
-        + "\n\nYour previous plan broke these rules. Return a corrected full plan:\n"
+        + "\n\nYour previous plan:\n"
+        + plan.model_dump_json()
+        + "\n\nIt broke these rules. Return a corrected full plan:\n"
         + "\n".join(f"- {e}" for e in errors)
     )
     plan = claude.parse("plan_day", system=system, content=note, schema=DayPlan, effort="high")

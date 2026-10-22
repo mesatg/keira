@@ -76,7 +76,11 @@ def test_plan_day_retries_once_on_invalid():
     out = plan_day(claude, load_character(), MON, ARC, LOG, None)
     assert out.date == MON
     assert len(claude.calls) == 2
-    assert "need 4-6 stories, got 2" in user_text(claude.calls[1])
+    second = user_text(claude.calls[1])
+    assert "need 4-6 stories, got 2" in second
+    assert invalid_plan(MON).model_dump_json() in second
+    assert "NEWEST: found a green scarf" in second and "Monday 2026-10-26" in second
+    assert claude.calls[0]["system"] == claude.calls[1]["system"]
 
 
 def test_plan_day_gives_up_after_second_invalid():
@@ -99,5 +103,29 @@ def test_system_prompt_is_stable():
     c = load_character()
     a, b = build_system_prompt(c), build_system_prompt(c)
     assert a == b
-    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "60"):
+    assert "2026" not in a
+    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "60 characters"):
         assert needle in a
+
+
+def test_plan_week_retries_on_short_arc():
+    short = ARC.model_copy(update={"beats": ["only", "three", "beats"]})
+    claude = FakeClaude([short, ARC])
+    assert plan_week(claude, load_character(), MON, LOG) == ARC
+    assert len(claude.calls) == 2
+    assert short.model_dump_json() in user_text(claude.calls[1])
+
+
+def test_plan_week_gives_up_on_short_arc():
+    short = ARC.model_copy(update={"beats": ["a"]})
+    claude = FakeClaude([short, short])
+    with pytest.raises(ClaudeError, match="invalid arc"):
+        plan_week(claude, load_character(), MON, LOG)
+
+
+def test_plan_day_missing_beat_raises():
+    short = ARC.model_copy(update={"beats": ["a", "b"]})
+    claude = FakeClaude([])
+    with pytest.raises(ClaudeError, match="invalid arc"):
+        plan_day(claude, load_character(), date(2026, 10, 28), short, LOG, None)
+    assert claude.calls == []
