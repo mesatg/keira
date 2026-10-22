@@ -63,3 +63,17 @@ def test_cli_nsfw_render_exits_2_and_reports_spend(capsys, monkeypatch, tmp_path
     cap = capsys.readouterr()
     assert "nsfw" in cap.err and "spent so far" in cap.out
     assert not (tmp_path / "renders").exists() or not list((tmp_path / "renders").iterdir())
+
+
+def test_cli_oserror_is_user_facing(capsys, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "_make_gateway", lambda settings: FakeGateway())
+
+    def boom(*a, **k):
+        raise PermissionError("cannot write lora.json")
+
+    monkeypatch.setattr(cli, "train_lora", boom)
+    assert main(["lora", "train"]) == 2
+    captured = capsys.readouterr()
+    assert "cannot write lora.json" in captured.err
+    assert "training" in captured.out and "spent so far" in captured.out

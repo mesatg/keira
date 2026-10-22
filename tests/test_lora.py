@@ -96,3 +96,9 @@ def test_existing_lora_blocks_retrain_unless_forced(tmp_path):
     assert gw.calls == []
     info = train_lora(gw, tmp_path / "t", "k3ira", target, force=True)
     assert load_lora(target).url.endswith("new.safetensors") and info == load_lora(target)
+
+
+def test_train_prints_lora_url_to_stderr(tmp_path, capsys):
+    make_pairs(tmp_path / "t", 20)
+    train_lora(FakeGateway(results=[OK]), tmp_path / "t", "k3ira", tmp_path / "l.json")
+    assert "trained LoRA: https://fal/lora.safetensors" in capsys.readouterr().err

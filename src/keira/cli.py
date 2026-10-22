@@ -13,7 +13,7 @@ from keira.fal_gateway import FalGateway, GatewayError
 from keira.lora import load_lora, train_lora
 from keira.render import render
 
-USER_ERRORS = (GatewayError, ValueError, FileExistsError, FileNotFoundError)
+USER_ERRORS = (GatewayError, ValueError, OSError)
 
 
 def _make_gateway(settings: Settings):
@@ -79,6 +79,7 @@ def _dataset_select(args, settings: Settings, state: dict) -> None:
 def _lora_train(args, settings: Settings, state: dict) -> None:
     character = load_character()
     gateway = state["gateway"] = _make_gateway(settings)
+    print("training… this takes several minutes")
     info = train_lora(
         gateway, settings.data_dir / "training", character.trigger_word, force=args.force
     )

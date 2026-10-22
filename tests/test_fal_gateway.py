@@ -65,3 +65,47 @@ def test_fake_gateway(tmp_path):
     assert g.upload(tmp_path / "a.webp") == "https://fake/a.webp"
     assert g.download("u", tmp_path / "d" / "x.png").read_bytes() == b"img"
     assert [c[0] for c in g.calls] == ["reference_edit", "reference_edit", "lora_render"]
+
+
+def test_run_records_and_prints_request_id(tmp_path, monkeypatch, capsys):
+    def fake_subscribe(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-123")
+        return {"ok": 1}
+
+    monkeypatch.setattr("fal_client.subscribe", fake_subscribe)
+    g = FalGateway(Settings(fal_key="x", data_dir=tmp_path))
+    assert g.run("reference_edit", {}) == {"ok": 1}
+    assert "fal request fal-ai/flux-pro/kontext req-123" in capsys.readouterr().err
+    lines = [json.loads(x) for x in (tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert lines[0]["event"] == "enqueued" and lines[0]["request_id"] == "req-123"
+    assert lines[0]["kind"] == "reference_edit" and "ts" in lines[0]
+    assert g.spent_usd() == pytest.approx(0.04)
+
+
+def test_enqueued_lines_alone_cost_nothing(tmp_path, monkeypatch):
+    def fake_subscribe(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr("fal_client.subscribe", fake_subscribe)
+    g = FalGateway(Settings(fal_key="x", data_dir=tmp_path))
+    with pytest.raises(GatewayError):
+        g.run("reference_edit", {})
+    assert g.spent_usd() == 0.0
+
+
+def test_run_survives_ledger_write_failure(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("fal_client.subscribe", lambda ep, arguments, **kw: {"ok": 1})
+    g = FalGateway(Settings(fal_key="x", data_dir=tmp_path))
+    ledger = g.ledger_path
+    real_open = type(ledger).open
+
+    def failing_open(self, *a, **k):
+        if self == ledger:
+            raise OSError("disk full")
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(type(ledger), "open", failing_open)
+    assert g.run("reference_edit", {}) == {"ok": 1}
+    err = capsys.readouterr().err
+    assert "warning" in err and "reference_edit" in err and "fal-ai/flux-pro/kontext" in err

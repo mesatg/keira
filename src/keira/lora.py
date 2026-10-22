@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import tempfile
 import zipfile
 from datetime import datetime, timezone
@@ -62,6 +63,7 @@ def train_lora(
         raw = json.dumps(result, default=str)[:2000]
         raise GatewayError(f"unexpected training result: keys={keys} raw={raw}") from None
 
+    print(f"trained LoRA: {lora_url}", file=sys.stderr)
     info = LoraInfo(
         url=lora_url,
         trigger_word=trigger_word,
