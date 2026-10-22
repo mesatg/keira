@@ -9,6 +9,9 @@ dependencies = [
     "pydantic-settings",
     "PyYAML",
     "httpx",
+    "anthropic>=2.1.0",
+    "pillow>=13.0.0",
+    "tzdata>=2026.5",
 ]
 
 [project.scripts]
