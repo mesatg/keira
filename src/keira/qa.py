@@ -1,0 +1,70 @@
+import base64
+from pathlib import Path
+
+from keira.claude_gateway import ClaudeGateway
+from keira.content import PlannedItem, QAResult
+
+QA_SYSTEM = """You are the quality-control reviewer for Keira, a virtual Instagram creator.
+You receive two images: first the REFERENCE photo of Keira, then the CANDIDATE render to check.
+Judge the candidate strictly and report through the structured fields.
+
+Check each of these:
+1. same_person: is the candidate the same person as the reference (face shape, eyes, nose, lips, hair)?
+2. beauty_mark: Keira has a beauty mark on her LEFT cheek. In a front-facing photo her left cheek is on the viewer's right. Report "left_cheek" if the mark is on her left cheek, "right_cheek" if it is on her right cheek (mirrored), or "not_visible" if it cannot be seen.
+3. Any visible text, letters, logos or signage anywhere in the image.
+4. Hands or fingers that are malformed (wrong count, fused, distorted).
+5. Earrings that do not match between the two ears.
+6. Anything sexualized, or anything that does not match the planned scene given in the user message.
+
+Rules:
+- passed must be false if any check fails. passed is true only when everything is fine.
+- issues lists each problem as a short English phrase. When the problem is the side of the mark, the phrase must contain the words "beauty mark" literally.
+- If there are no problems, issues is an empty list."""
+
+_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+def _image_block(path: Path) -> dict:
+    try:
+        media_type = _MEDIA_TYPES[path.suffix.lower()]
+    except KeyError:
+        raise ValueError(f"unsupported image type: {path.suffix!r}") from None
+    data = base64.standard_b64encode(path.read_bytes()).decode("ascii")
+    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
+
+
+def _scene_text(item: PlannedItem) -> str:
+    s = item.scene
+    return (
+        "Planned scene for the candidate image:\n"
+        f"- setting: {s.setting}\n"
+        f"- outfit: {s.outfit}\n"
+        f"- lighting: {s.lighting}\n"
+        f"- framing: {s.framing}\n"
+        f"- expression: {s.expression}\n"
+        "Check the candidate against the reference and this scene."
+    )
+
+
+def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: PlannedItem) -> QAResult:
+    content = [
+        _image_block(reference),
+        _image_block(candidate),
+        {"type": "text", "text": _scene_text(item)},
+    ]
+    return claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
+
+
+def only_mirror_issue(r: QAResult) -> bool:
+    """True when the sole problem is the beauty mark on the wrong (right) cheek."""
+    return (
+        r.same_person
+        and r.beauty_mark == "right_cheek"
+        and len(r.issues) == 1
+        and "beauty mark" in r.issues[0].lower()
+    )
