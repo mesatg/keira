@@ -17,6 +17,10 @@ ENDPOINTS = {
 # Estimated USD price per call.
 PRICES_USD = {"reference_edit": 0.04, "lora_train": 2.00, "lora_render": 0.035}
 
+CLAUDE_MODEL = "claude-opus-5-5"
+# USD per million tokens.
+CLAUDE_PRICES = {"input_per_mtok": 4.0, "output_per_mtok": 20.0}
+
 
 class Settings(BaseSettings):
     """Environment variables take precedence over the .env file."""
@@ -26,4 +30,5 @@ class Settings(BaseSettings):
     )
 
     fal_key: str = ""
+    anthropic_api_key: str = ""
     data_dir: Path = ROOT / "data"

@@ -77,3 +77,40 @@ def test_cli_oserror_is_user_facing(capsys, monkeypatch, tmp_path):
     captured = capsys.readouterr()
     assert "cannot write lora.json" in captured.err
     assert "training" in captured.out and "spent so far" in captured.out
+
+
+def test_cli_day_run_without_anthropic_key_exits_2(capsys, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    assert main(["day", "run", "--date", "2026-10-26"]) == 2
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+
+
+def test_cli_day_run_bad_date_exits_2(capsys, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(cli, "_make_claude", lambda settings: object())
+    monkeypatch.setattr(cli, "load_lora", lambda path: _lora())
+    assert main(["day", "run", "--date", "26/10/2026"]) == 2
+    assert "YYYY-MM-DD" in capsys.readouterr().err
+
+
+def test_cli_budget_needs_no_keys(capsys, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path, key="")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    assert main(["budget"]) == 0
+    out = capsys.readouterr().out
+    assert "today: $0.00" in out and "this month: $0.00" in out
+
+
+def test_cli_week_plan_blocked_by_cap(capsys, monkeypatch, tmp_path):
+    import json
+    from datetime import timezone
+
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    ts = datetime.now(timezone.utc).isoformat()
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts, "usd": 4.99}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "_make_claude", lambda settings: object())
+    assert main(["week", "plan", "--date", "2026-10-26"]) == 2
+    assert "budget cap" in capsys.readouterr().err

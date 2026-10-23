@@ -1,0 +1,292 @@
+import json
+from datetime import date, datetime, time, timezone
+
+import pytest
+from fakes import FakeClaude, FakeGateway
+from PIL import Image
+
+import keira.daily as daily
+from keira.budget import BudgetGuard
+from keira.character import Scene, load_character
+from keira.claude_gateway import ClaudeError, ClaudeUnavailable
+from keira.config import Settings
+from keira.fal_gateway import GatewayError
+from keira.content import DayPlan, PlannedItem, QAResult, WeeklyArc
+from keira.daily import run_day
+from keira.lora import LoraInfo
+from keira.store import item_status, load_plan, save_arc, save_plan
+
+MON = date(2026, 10, 26)
+
+
+def scene():
+    return Scene(setting="street", outfit="denim jacket", lighting="soft", framing="medium", expression="smile")
+
+
+def make_plan(d=MON, feed=True, stories=5):
+    times = [time(8), time(11, 30), time(15, 30), time(19), time(20)][:stories]
+    items = [
+        PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=scene(), overlay_text=f"hi {i}")
+        for i, t in enumerate(times, 1)
+    ]
+    if feed:
+        items.append(
+            PlannedItem(id="feed", kind="feed", la_time=time(12), scene=scene(), caption="hello #virtualcreator")
+        )
+    return DayPlan(
+        date=d, arc_beat="thrift day", items=items,
+        manual_tasks=["Story 3: add a poll sticker"], life_log_entry="wore denim",
+    )
+
+
+def arc():
+    return WeeklyArc(week_start=MON, title="The Thrift Quest", beats=["b"] * 7)
+
+
+def ok():
+    return QAResult(passed=True, same_person=True, beauty_mark="left_cheek", issues=[])
+
+
+def render_result():
+    return {"images": [{"url": "u"}], "has_nsfw_concepts": [False]}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(daily, "la_forecast", lambda d: "sunny")
+    settings = Settings(fal_key="x", anthropic_api_key="x", data_dir=tmp_path)
+
+    def download(self, url, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        size = (576, 1024) if "feed" not in str(dest) else (768, 1024)
+        Image.new("RGB", size, "gray").save(dest, format="PNG")
+        return dest
+
+    monkeypatch.setattr(FakeGateway, "download", download)
+    lora = LoraInfo(url="https://l", trigger_word="k3ira", trained_at=datetime.now(), image_count=20)
+    return settings, lora
+
+
+def seed(tmp_path, plan):
+    save_arc(tmp_path, WeeklyArc(week_start=MON, title="t", beats=["b"] * 7))
+    save_plan(tmp_path, plan)
+
+
+def go(env, claude, fal, tmp_path, today=MON):
+    settings, lora = env
+    return run_day(
+        MON, fal=fal, claude=claude, settings=settings, character=load_character(),
+        lora=lora, guard=BudgetGuard(tmp_path / "ledger.jsonl"), today=today,
+    )
+
+
+def test_run_day_happy_path(tmp_path, env):
+    claude = FakeClaude([arc(), make_plan()] + [ok()] * 6)
+    fal = FakeGateway([render_result()] * 6)
+    report = go(env, claude, fal, tmp_path)
+    assert len(report.ready) == 6 and not report.failed
+    items = tmp_path / "days" / "2026-10-26" / "items"
+    assert Image.open(items / "story_1.png").size == (1080, 1920)
+    assert Image.open(items / "feed.png").size == (1080, 1350)
+    assert fal.calls[0][1]["image_size"] == "portrait_16_9"
+    assert fal.calls[-1][1]["image_size"] == "portrait_4_3"
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "18:00" in summary and "26 Ekim" in summary and "The Thrift Quest" in summary
+    assert "✋ Bugün elle:" in summary and "poll sticker" in summary
+    assert "wore denim" in (tmp_path / "life_log.jsonl").read_text(encoding="utf-8")
+
+
+def test_run_day_resumes_without_repaying(tmp_path, env):
+    claude = FakeClaude([arc(), make_plan()] + [ok()] * 6)
+    fal = FakeGateway([render_result()] * 6)
+    go(env, claude, fal, tmp_path)
+    n_fal, n_claude = len(fal.calls), len(claude.calls)
+    report = go(env, claude, fal, tmp_path)
+    assert (len(fal.calls), len(claude.calls)) == (n_fal, n_claude)
+    assert len(report.ready) == 6
+
+
+def test_qa_mirror_fix_costs_nothing(tmp_path, env):
+    flipped = QAResult(
+        passed=False, same_person=True, beauty_mark="right_cheek", issues=["beauty mark on wrong cheek"]
+    )
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    claude = FakeClaude([flipped])
+    fal = FakeGateway([render_result()])
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert len(fal.calls) == 1
+    assert [c["kind"] for c in claude.calls] == ["qa"]
+    assert item_status(tmp_path, MON)["story_1"]["note"] == "mirrored"
+
+
+def test_item_fails_after_three_attempts(tmp_path, env):
+    bad = QAResult(passed=False, same_person=False, beauty_mark="left_cheek", issues=["different face"])
+    seed(tmp_path, make_plan(feed=False, stories=2))
+    claude = FakeClaude([bad, bad, bad, ok()])
+    fal = FakeGateway([render_result()] * 4)
+    report = go(env, claude, fal, tmp_path)
+    assert report.failed == [("story_1", "different face; different person")]
+    assert report.ready == ["story_2"]
+    assert len(fal.calls) == 4
+    assert item_status(tmp_path, MON)["story_1"]["status"] == "failed"
+
+
+def test_run_day_stops_at_daily_cap(tmp_path, env):
+    ts = datetime(2026, 10, 26, 18, 0, tzinfo=timezone.utc).isoformat()
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts, "usd": 4.99}) + "\n", encoding="utf-8")
+    plan = make_plan()
+    seed(tmp_path, plan)
+    claude = FakeClaude()
+    fal = FakeGateway()
+    report = go(env, claude, fal, tmp_path)
+    assert fal.calls == []
+    assert len(report.skipped_budget) == len(plan.items)
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "story_1" in summary and "Bütçe" in summary
+
+
+def test_run_day_planner_failure_writes_nothing(tmp_path, env):
+    claude = FakeClaude([arc(), ClaudeError("refusal")])
+    fal = FakeGateway()
+    with pytest.raises(ClaudeError):
+        go(env, claude, fal, tmp_path)
+    assert load_plan(tmp_path, MON) is None
+    assert not (tmp_path / "life_log.jsonl").exists()
+    assert not list(tmp_path.rglob("*.png"))
+    assert fal.calls == []
+
+
+def _fill_ledger(tmp_path):
+    ts = datetime(2026, 10, 26, 18, 0, tzinfo=timezone.utc).isoformat()
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts, "usd": 4.99}) + "\n", encoding="utf-8")
+
+
+def test_planning_blocked_by_daily_cap(tmp_path, env):
+    _fill_ledger(tmp_path)
+    claude = FakeClaude([arc(), make_plan()])
+    with pytest.raises(ClaudeError, match="budget cap"):
+        go(env, claude, FakeGateway(), tmp_path)
+    assert claude.calls == []
+    assert load_plan(tmp_path, MON) is None
+
+
+def test_plan_day_blocked_by_cap_after_arc_exists(tmp_path, env):
+    save_arc(tmp_path, arc())
+    _fill_ledger(tmp_path)
+    claude = FakeClaude([make_plan()])
+    with pytest.raises(ClaudeError, match="budget cap"):
+        go(env, claude, FakeGateway(), tmp_path)
+    assert claude.calls == []
+
+
+def test_existing_raw_is_reused_without_rendering(tmp_path, env):
+    from keira.store import item_path
+
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    raw = item_path(tmp_path, MON, "story_1", "raw")
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (576, 1024), "gray").save(raw, format="PNG")
+    claude = FakeClaude([ok()])
+    fal = FakeGateway()
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert fal.calls == [] and len(claude.calls) == 1
+
+
+def test_failed_items_are_not_retried(tmp_path, env):
+    bad = QAResult(passed=False, same_person=False, beauty_mark="left_cheek", issues=["different face"])
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 3)
+    go(env, FakeClaude([bad, bad, bad]), fal, tmp_path)
+    claude2 = FakeClaude()
+    report = go(env, claude2, fal, tmp_path)
+    assert len(fal.calls) == 3 and claude2.calls == []
+    assert report.failed == [("story_1", "different face; different person")]
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "story_1: different face; different person" in summary
+
+
+def test_render_error_counts_as_one_attempt(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 2, fail_on_call=0)
+    claude = FakeClaude([ok()])
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert len(fal.calls) == 2 and len(claude.calls) == 1
+
+
+def test_qa_error_retries_qa_on_same_raw(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 2)
+    claude = FakeClaude([ClaudeUnavailable("down"), ClaudeUnavailable("down"), ok()])
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1"]
+    assert len(fal.calls) == 1 and len(claude.calls) == 3
+
+
+def test_qa_outage_on_all_attempts_is_skipped_and_next_run_reuses_raw(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 3)
+    claude = FakeClaude([ClaudeUnavailable("down")] * 3)
+    report = go(env, claude, fal, tmp_path)
+    assert report.skipped_error == ["story_1"] and not report.failed and not report.ready
+    assert "story_1" not in item_status(tmp_path, MON)
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "Geçici hata" in summary
+    claude2 = FakeClaude([ok()])
+    report2 = go(env, claude2, fal, tmp_path)
+    assert report2.ready == ["story_1"] and len(fal.calls) == 1
+
+
+def test_fal_outage_on_all_attempts_is_skipped_not_failed(tmp_path, env):
+    class Down(FakeGateway):
+        def run(self, kind, arguments):
+            self.calls.append((kind, arguments))
+            raise GatewayError("connection reset")
+
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = Down()
+    report = go(env, FakeClaude(), fal, tmp_path)
+    assert report.skipped_error == ["story_1"] and not report.failed
+    assert len(fal.calls) == 3
+    assert "story_1" not in item_status(tmp_path, MON)
+    fal2 = FakeGateway([render_result()])
+    assert go(env, FakeClaude([ok()]), fal2, tmp_path).ready == ["story_1"]
+
+
+def test_nsfw_render_on_all_attempts_is_failed(tmp_path, env):
+    nsfw = {"images": [{"url": "u"}], "has_nsfw_concepts": [True]}
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    report = go(env, FakeClaude(), FakeGateway([nsfw] * 3), tmp_path)
+    assert [i for i, _ in report.failed] == ["story_1"] and not report.skipped_error
+
+
+def _ledger_at(tmp_path, ts):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts.isoformat(), "usd": 4.99}) + "\n", encoding="utf-8")
+
+
+def test_cap_keyed_on_spend_day_not_target_date(tmp_path, env):
+    # ledger line dated the day before the target (= "today"): blocks a run for tomorrow
+    _ledger_at(tmp_path, datetime(2026, 10, 25, 18, 0, tzinfo=timezone.utc))
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway()
+    report = go(env, FakeClaude(), fal, tmp_path, today=date(2026, 10, 25))
+    assert fal.calls == [] and report.skipped_budget == ["story_1"]
+    # spend dated on the target date does not count against today
+    _ledger_at(tmp_path, datetime(2026, 10, 26, 18, 0, tzinfo=timezone.utc))
+    fal2 = FakeGateway([render_result()])
+    report2 = go(env, FakeClaude([ok()]), fal2, tmp_path, today=date(2026, 10, 25))
+    assert report2.ready == ["story_1"]
+
+
+def test_summary_bugun_shows_todays_spend(tmp_path, env):
+    _ledger_at(tmp_path, datetime(2026, 10, 25, 18, 0, tzinfo=timezone.utc))
+    (tmp_path / "ledger.jsonl").write_text(
+        json.dumps({"ts": datetime(2026, 10, 25, 18, 0, tzinfo=timezone.utc).isoformat(), "usd": 1.25}) + "\n",
+        encoding="utf-8",
+    )
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    go(env, FakeClaude([ok()]), FakeGateway([render_result()]), tmp_path, today=date(2026, 10, 25))
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "Bugün: $1.25" in summary

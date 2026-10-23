@@ -1,0 +1,118 @@
+import base64
+from datetime import time
+
+import pytest
+from fakes import FakeClaude
+
+from keira.character import Scene
+from keira.content import PlannedItem, QAResult
+from keira.qa import QA_SYSTEM, check_image, only_mirror_issue
+
+
+def item() -> PlannedItem:
+    return PlannedItem(
+        id="story_1", kind="story", la_time=time(8, 30), overlay_text="hi",
+        scene=Scene(setting="sunny Koreatown street", outfit="denim jacket",
+                    lighting="soft morning light", framing="medium shot", expression="half-smile"),
+    )
+
+
+def result(**kw) -> QAResult:
+    base = dict(passed=True, same_person=True, beauty_mark="left_cheek", issues=[])
+    base.update(kw)
+    return QAResult(**base)
+
+
+def test_check_image_builds_two_images_then_text(tmp_path):
+    ref = tmp_path / "ref.webp"
+    cand = tmp_path / "cand.png"
+    ref.write_bytes(b"REFBYTES")
+    cand.write_bytes(b"CANDBYTES")
+    expected = result()
+    claude = FakeClaude([expected])
+
+    out = check_image(claude, ref, cand, item())
+
+    assert out is expected
+    call = claude.calls[0]
+    assert call["kind"] == "qa"
+    assert call["effort"] == "low"
+    assert call["schema"] is QAResult
+    assert call["system"] == QA_SYSTEM
+    blocks = call["content"]
+    assert [b["type"] for b in blocks] == ["image", "image", "text"]
+    assert blocks[0]["source"] == {
+        "type": "base64", "media_type": "image/webp",
+        "data": base64.standard_b64encode(b"REFBYTES").decode("ascii"),
+    }
+    assert blocks[1]["source"]["media_type"] == "image/png"
+    assert blocks[1]["source"]["data"] == base64.standard_b64encode(b"CANDBYTES").decode("ascii")
+    assert "sunny Koreatown street" in blocks[2]["text"]
+    assert "denim jacket" in blocks[2]["text"]
+    assert "- earrings: thin silver hoop earrings" in blocks[2]["text"]
+
+
+def test_candidate_media_type_by_suffix(tmp_path):
+    ref = tmp_path / "ref.webp"
+    ref.write_bytes(b"r")
+    for name, mt in [("a.jpg", "image/jpeg"), ("a.jpeg", "image/jpeg"), ("a.webp", "image/webp")]:
+        c = tmp_path / name
+        c.write_bytes(b"c")
+        claude = FakeClaude([result()])
+        check_image(claude, ref, c, item())
+        assert claude.calls[0]["content"][1]["source"]["media_type"] == mt
+
+
+def test_unknown_suffix_rejected(tmp_path):
+    ref = tmp_path / "ref.webp"
+    ref.write_bytes(b"r")
+    c = tmp_path / "a.gif"
+    c.write_bytes(b"c")
+    with pytest.raises(ValueError):
+        check_image(FakeClaude([result()]), ref, c, item())
+
+
+def test_system_prompt_mentions_key_rules():
+    assert "beauty mark" in QA_SYSTEM
+    assert "viewer's right" in QA_SYSTEM
+    assert "passed" in QA_SYSTEM
+    for word in ("text", "left_cheek", "not_visible", "ear cuff"):
+        assert word in QA_SYSTEM
+
+
+def test_right_cheek_forces_fail_and_mirror_issue(tmp_path):
+    ref = tmp_path / "ref.webp"
+    cand = tmp_path / "cand.png"
+    ref.write_bytes(b"r")
+    cand.write_bytes(b"c")
+    claude = FakeClaude([result(passed=True, beauty_mark="right_cheek", issues=[])])
+    out = check_image(claude, ref, cand, item())
+    assert out.passed is False
+    assert out.issues == ["beauty mark on wrong cheek"]
+    assert only_mirror_issue(out) is True
+
+
+@pytest.mark.parametrize(
+    "r,expected",
+    [
+        (result(passed=False, beauty_mark="right_cheek", issues=["beauty mark on wrong cheek"]), True),
+        (result(passed=False, beauty_mark="left_cheek", issues=["beauty mark on wrong cheek"]), False),
+        (result(passed=False, beauty_mark="not_visible", issues=["beauty mark missing"]), False),
+        (result(passed=False, same_person=False, beauty_mark="right_cheek", issues=["beauty mark flipped"]), False),
+        (result(passed=False, beauty_mark="right_cheek", issues=[]), False),
+        (result(passed=False, beauty_mark="right_cheek", issues=["beauty mark flipped", "extra finger"]), False),
+        (result(passed=False, beauty_mark="right_cheek", issues=["extra finger"]), False),
+    ],
+)
+def test_only_mirror_issue(r, expected):
+    assert only_mirror_issue(r) is expected
+
+
+def test_not_same_person_forces_fail(tmp_path):
+    ref = tmp_path / "ref.webp"
+    cand = tmp_path / "cand.png"
+    ref.write_bytes(b"R")
+    cand.write_bytes(b"C")
+    liar = result(passed=True, same_person=False)
+    r = check_image(FakeClaude([liar]), ref, cand, item())
+    assert r.passed is False and any("different person" in i for i in r.issues)

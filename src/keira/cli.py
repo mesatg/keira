@@ -1,23 +1,40 @@
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
+from keira.budget import BudgetGuard
 from keira.character import Scene, load_character
+from keira.claude_gateway import ClaudeError, ClaudeGateway
 from keira.config import LORA_FILE, REFERENCE_IMAGE, Settings
+from keira.daily import PLAN_WEEK_ESTIMATE, ensure_can_plan, run_day
 from keira.dataset.contact_sheet import build_contact_sheet
 from keira.dataset.generate import generate_candidates
 from keira.dataset.scenes import all_scenes
 from keira.dataset.select import apply_selection, parse_selection
 from keira.fal_gateway import FalGateway, GatewayError
 from keira.lora import load_lora, train_lora
+from keira.planner import plan_week
 from keira.render import render
+from keira.schedule import LA, week_start
+from keira.store import load_arc, recent_life_log, save_arc
 
-USER_ERRORS = (GatewayError, ValueError, OSError)
+USER_ERRORS = (GatewayError, ClaudeError, ValueError, OSError)
 
 
 def _make_gateway(settings: Settings):
     return FalGateway(settings)
+
+
+def _make_claude(settings: Settings):
+    return ClaudeGateway(settings)
+
+
+def _parse_date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"invalid date {text!r}, expected YYYY-MM-DD") from None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -43,7 +60,68 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--framing", default="waist-up")
     r.add_argument("--expression", default="soft smile")
     r.add_argument("--earrings")
+
+    week = sub.add_parser("week", help="weekly arc tools")
+    wsub = week.add_subparsers(dest="action", required=True)
+    wplan = wsub.add_parser("plan", help="plan the weekly arc (paid, Claude)")
+    wplan.add_argument("--date", help="any date in the week, YYYY-MM-DD (default: tomorrow in LA)")
+
+    day = sub.add_parser("day", help="daily production")
+    dsub2 = day.add_subparsers(dest="action", required=True)
+    drun = dsub2.add_parser("run", help="plan, render, check and compose a day (paid)")
+    drun.add_argument("--date", help="YYYY-MM-DD (default: tomorrow in LA)")
+
+    sub.add_parser("budget", help="show today's and this month's spend")
     return p
+
+
+def _target_date(args) -> date:
+    if args.date:
+        return _parse_date(args.date)
+    return datetime.now(LA).date() + timedelta(days=1)
+
+
+def _guard(settings: Settings) -> BudgetGuard:
+    return BudgetGuard(settings.data_dir / "ledger.jsonl")
+
+
+def _week_plan(args, settings: Settings, state: dict) -> None:
+    d = _target_date(args)
+    ws = week_start(d)
+    character = load_character()
+    claude = _make_claude(settings)
+    arc = load_arc(settings.data_dir, ws)
+    if arc is None:
+        ensure_can_plan(_guard(settings), None, PLAN_WEEK_ESTIMATE, "plan_week")
+        arc = plan_week(claude, character, ws, recent_life_log(settings.data_dir, ws))
+        save_arc(settings.data_dir, arc)
+    print(f"week of {ws.isoformat()}: {arc.title}")
+    for name, beat in zip(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), arc.beats):
+        print(f"  {name}: {beat}")
+
+
+def _day_run(args, settings: Settings, state: dict) -> None:
+    d = _target_date(args)
+    character = load_character()
+    claude = _make_claude(settings)
+    lora = load_lora(LORA_FILE)
+    fal = state["gateway"] = _make_gateway(settings)
+    run_day(
+        d, fal=fal, claude=claude, settings=settings, character=character,
+        lora=lora, guard=_guard(settings),
+    )
+    summary = settings.data_dir / "days" / d.isoformat() / "summary_tr.md"
+    print(summary.read_text(encoding="utf-8"))
+
+
+def _budget(args, settings: Settings, state: dict) -> None:
+    guard = _guard(settings)
+    today = datetime.now(LA).date()
+    print(f"today: ${guard.day_spend(today):.2f}")
+    print(f"this month: ${guard.month_spend(today):.2f}")
+    warning = guard.warning(today)
+    if warning:
+        print(warning)
 
 
 def _dataset_generate(args, settings: Settings, state: dict) -> None:
@@ -79,7 +157,7 @@ def _dataset_select(args, settings: Settings, state: dict) -> None:
 def _lora_train(args, settings: Settings, state: dict) -> None:
     character = load_character()
     gateway = state["gateway"] = _make_gateway(settings)
-    print("training… this takes several minutes")
+    print("training... this takes several minutes")
     info = train_lora(
         gateway, settings.data_dir / "training", character.trigger_word, force=args.force
     )
@@ -109,6 +187,9 @@ HANDLERS = {
     ("dataset", "select"): _dataset_select,
     ("lora", "train"): _lora_train,
     ("render", None): _render,
+    ("week", "plan"): _week_plan,
+    ("day", "run"): _day_run,
+    ("budget", None): _budget,
 }
 
 

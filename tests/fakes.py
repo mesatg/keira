@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from keira.config import PRICES_USD
 from keira.fal_gateway import GatewayError
 
@@ -31,3 +33,20 @@ class FakeGateway:
 
     def spent_usd(self) -> float:
         return self._spent
+
+
+class FakeClaude:
+    """Test double for ClaudeGateway; returns queued results, raising any Exception instances."""
+
+    def __init__(self, results: list[BaseModel | Exception] | None = None):
+        self.results = list(results or [])
+        self.calls: list[dict] = []
+
+    def parse(self, kind: str, *, system: str, content: list[dict] | str, schema: type[BaseModel], effort: str) -> BaseModel:
+        self.calls.append(
+            {"kind": kind, "system": system, "content": content, "schema": schema, "effort": effort}
+        )
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
