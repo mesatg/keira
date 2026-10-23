@@ -16,10 +16,11 @@ Check each of these:
 5. Earrings: a mismatch counts only when both ears are clearly visible and the pieces differ from each other or from the planned earrings. A single ear cuff is fine when the plan says ear cuff is expected. Ears that are hidden or out of frame are never a failure.
 6. Anything sexualized (revealing clothing, suggestive pose or framing), or anything that does not match the planned scene given in the user message.
 7. Obvious AI artifacts: warped limbs, melted objects, extra fingers.
+8. Moles: Keira has exactly one beauty mark, and it is small and subtle (a tiny dot, not a large or dark mole). Any additional mole or dark spot anywhere on her face fails with the issue "extra mole". A mark that is large, raised or eye-catching fails with the issue "mole too prominent". Freckles and natural skin texture are fine.
 
 Rules:
 - passed must be false if any check fails. passed is true only when everything is fine.
-- issues lists each problem as a short English phrase. When the problem is the side of the mark, the phrase must contain the words "beauty mark" literally.
+- issues lists each problem as a short English phrase. When the problem is the side of the mark, the phrase must contain the words "beauty mark" literally; for check 8 use exactly "extra mole" or "mole too prominent" (never "beauty mark").
 - If there are no problems, issues is an empty list."""
 
 _MEDIA_TYPES = {

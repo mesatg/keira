@@ -116,3 +116,14 @@ def test_not_same_person_forces_fail(tmp_path):
     liar = result(passed=True, same_person=False)
     r = check_image(FakeClaude([liar]), ref, cand, item())
     assert r.passed is False and any("different person" in i for i in r.issues)
+
+
+def test_system_prompt_requires_single_subtle_mark():
+    assert "exactly one" in QA_SYSTEM
+    assert "extra mole" in QA_SYSTEM
+    assert "mole too prominent" in QA_SYSTEM
+
+
+def test_extra_mole_is_not_a_mirror_fix():
+    r = result(passed=False, beauty_mark="right_cheek", issues=["extra mole"])
+    assert only_mirror_issue(r) is False
