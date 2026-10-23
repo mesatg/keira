@@ -1,7 +1,9 @@
 from datetime import date, time
 from typing import Literal
 
-from pydantic import BaseModel
+import re
+
+from pydantic import BaseModel, field_validator
 
 from keira.character import Scene
 from keira.schedule import FEED_TIME, STORY_SLOTS, is_feed_day, slot_of
@@ -9,6 +11,7 @@ from keira.schedule import FEED_TIME, STORY_SLOTS, is_feed_day, slot_of
 MAX_OVERLAY = 60
 MAX_CAPTION = 2200
 CAPTION_TAG = "#virtualcreator"
+ITEM_ID_RE = re.compile(r"(story_\d+|feed)")
 
 
 class WeeklyArc(BaseModel):
@@ -24,6 +27,11 @@ class PlannedItem(BaseModel):
     scene: Scene
     overlay_text: str | None = None  # stories only, <= 60 chars
     caption: str | None = None  # feed only, <= 2200, ends with #virtualcreator
+
+    @field_validator("la_time")
+    @classmethod
+    def _naive_wall_clock(cls, v: time) -> time:
+        return v.replace(tzinfo=None)
 
 
 class DayPlan(BaseModel):
@@ -48,6 +56,9 @@ def validate_day_plan(plan: DayPlan) -> list[str]:
     feeds = [i for i in plan.items if i.kind == "feed"]
 
     ids = [i.id for i in plan.items]
+    bad_ids = [i for i in ids if not ITEM_ID_RE.fullmatch(i)]
+    if bad_ids:
+        errors.append(f"invalid item ids (need story_<n> or feed): {', '.join(bad_ids)}")
     dupes = sorted({x for x in ids if ids.count(x) > 1})
     if dupes:
         errors.append(f"duplicate item ids: {', '.join(dupes)}")

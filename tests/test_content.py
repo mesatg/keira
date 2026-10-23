@@ -113,3 +113,27 @@ def test_models_parse_permissively():
         QAResult(passed=True, same_person=True, beauty_mark="chin", issues=[])
     with pytest.raises(ValueError):
         PlannedItem(id="x", kind="reel", la_time=time(8), scene=SCENE)
+
+
+def test_offset_aware_la_time_is_made_naive():
+    from datetime import timezone
+
+    for raw in ("08:30:00-07:00", "08:30:00Z"):
+        item = PlannedItem.model_validate(
+            {"id": "story_1", "kind": "story", "la_time": raw, "scene": SCENE.model_dump(), "overlay_text": "x"}
+        )
+        assert item.la_time == time(8, 30) and item.la_time.tzinfo is None
+    d = date(2026, 10, 26)
+    st = stories()
+    st[0] = PlannedItem.model_validate(
+        {"id": "story_1", "kind": "story", "la_time": "08:30:00-07:00", "scene": SCENE.model_dump(), "overlay_text": "x"}
+    )
+    assert validate_day_plan(plan(d, st, with_feed=True)) == []
+
+
+def test_item_ids_must_be_safe_filenames():
+    d = date(2026, 10, 26)
+    st = stories()
+    st[0] = story(1, STORY_TIMES[0]).model_copy(update={"id": "../evil"})
+    errors = validate_day_plan(plan(d, st, with_feed=True))
+    assert any("invalid item ids" in e for e in errors)

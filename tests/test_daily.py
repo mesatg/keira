@@ -8,8 +8,9 @@ from PIL import Image
 import keira.daily as daily
 from keira.budget import BudgetGuard
 from keira.character import Scene, load_character
-from keira.claude_gateway import ClaudeError
+from keira.claude_gateway import ClaudeError, ClaudeUnavailable
 from keira.config import Settings
+from keira.fal_gateway import GatewayError
 from keira.content import DayPlan, PlannedItem, QAResult, WeeklyArc
 from keira.daily import run_day
 from keira.lora import LoraInfo
@@ -71,11 +72,11 @@ def seed(tmp_path, plan):
     save_plan(tmp_path, plan)
 
 
-def go(env, claude, fal, tmp_path):
+def go(env, claude, fal, tmp_path, today=MON):
     settings, lora = env
     return run_day(
         MON, fal=fal, claude=claude, settings=settings, character=load_character(),
-        lora=lora, guard=BudgetGuard(tmp_path / "ledger.jsonl"),
+        lora=lora, guard=BudgetGuard(tmp_path / "ledger.jsonl"), today=today,
     )
 
 
@@ -125,7 +126,7 @@ def test_item_fails_after_three_attempts(tmp_path, env):
     claude = FakeClaude([bad, bad, bad, ok()])
     fal = FakeGateway([render_result()] * 4)
     report = go(env, claude, fal, tmp_path)
-    assert report.failed == [("story_1", "different face")]
+    assert report.failed == [("story_1", "different face; different person")]
     assert report.ready == ["story_2"]
     assert len(fal.calls) == 4
     assert item_status(tmp_path, MON)["story_1"]["status"] == "failed"
@@ -201,9 +202,9 @@ def test_failed_items_are_not_retried(tmp_path, env):
     claude2 = FakeClaude()
     report = go(env, claude2, fal, tmp_path)
     assert len(fal.calls) == 3 and claude2.calls == []
-    assert report.failed == [("story_1", "different face")]
+    assert report.failed == [("story_1", "different face; different person")]
     summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
-    assert "story_1: different face" in summary
+    assert "story_1: different face; different person" in summary
 
 
 def test_render_error_counts_as_one_attempt(tmp_path, env):
@@ -215,10 +216,77 @@ def test_render_error_counts_as_one_attempt(tmp_path, env):
     assert len(fal.calls) == 2 and len(claude.calls) == 1
 
 
-def test_qa_error_counts_as_one_attempt(tmp_path, env):
+def test_qa_error_retries_qa_on_same_raw(tmp_path, env):
     seed(tmp_path, make_plan(feed=False, stories=1))
     fal = FakeGateway([render_result()] * 2)
-    claude = FakeClaude([ClaudeError("boom"), ok()])
+    claude = FakeClaude([ClaudeUnavailable("down"), ClaudeUnavailable("down"), ok()])
     report = go(env, claude, fal, tmp_path)
     assert report.ready == ["story_1"]
-    assert len(fal.calls) == 2 and len(claude.calls) == 2
+    assert len(fal.calls) == 1 and len(claude.calls) == 3
+
+
+def test_qa_outage_on_all_attempts_is_skipped_and_next_run_reuses_raw(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway([render_result()] * 3)
+    claude = FakeClaude([ClaudeUnavailable("down")] * 3)
+    report = go(env, claude, fal, tmp_path)
+    assert report.skipped_error == ["story_1"] and not report.failed and not report.ready
+    assert "story_1" not in item_status(tmp_path, MON)
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "Geçici hata" in summary
+    claude2 = FakeClaude([ok()])
+    report2 = go(env, claude2, fal, tmp_path)
+    assert report2.ready == ["story_1"] and len(fal.calls) == 1
+
+
+def test_fal_outage_on_all_attempts_is_skipped_not_failed(tmp_path, env):
+    class Down(FakeGateway):
+        def run(self, kind, arguments):
+            self.calls.append((kind, arguments))
+            raise GatewayError("connection reset")
+
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = Down()
+    report = go(env, FakeClaude(), fal, tmp_path)
+    assert report.skipped_error == ["story_1"] and not report.failed
+    assert len(fal.calls) == 3
+    assert "story_1" not in item_status(tmp_path, MON)
+    fal2 = FakeGateway([render_result()])
+    assert go(env, FakeClaude([ok()]), fal2, tmp_path).ready == ["story_1"]
+
+
+def test_nsfw_render_on_all_attempts_is_failed(tmp_path, env):
+    nsfw = {"images": [{"url": "u"}], "has_nsfw_concepts": [True]}
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    report = go(env, FakeClaude(), FakeGateway([nsfw] * 3), tmp_path)
+    assert [i for i, _ in report.failed] == ["story_1"] and not report.skipped_error
+
+
+def _ledger_at(tmp_path, ts):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({"ts": ts.isoformat(), "usd": 4.99}) + "\n", encoding="utf-8")
+
+
+def test_cap_keyed_on_spend_day_not_target_date(tmp_path, env):
+    # ledger line dated the day before the target (= "today"): blocks a run for tomorrow
+    _ledger_at(tmp_path, datetime(2026, 10, 25, 18, 0, tzinfo=timezone.utc))
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    fal = FakeGateway()
+    report = go(env, FakeClaude(), fal, tmp_path, today=date(2026, 10, 25))
+    assert fal.calls == [] and report.skipped_budget == ["story_1"]
+    # spend dated on the target date does not count against today
+    _ledger_at(tmp_path, datetime(2026, 10, 26, 18, 0, tzinfo=timezone.utc))
+    fal2 = FakeGateway([render_result()])
+    report2 = go(env, FakeClaude([ok()]), fal2, tmp_path, today=date(2026, 10, 25))
+    assert report2.ready == ["story_1"]
+
+
+def test_summary_bugun_shows_todays_spend(tmp_path, env):
+    _ledger_at(tmp_path, datetime(2026, 10, 25, 18, 0, tzinfo=timezone.utc))
+    (tmp_path / "ledger.jsonl").write_text(
+        json.dumps({"ts": datetime(2026, 10, 25, 18, 0, tzinfo=timezone.utc).isoformat(), "usd": 1.25}) + "\n",
+        encoding="utf-8",
+    )
+    seed(tmp_path, make_plan(feed=False, stories=1))
+    go(env, FakeClaude([ok()]), FakeGateway([render_result()]), tmp_path, today=date(2026, 10, 25))
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "Bugün: $1.25" in summary

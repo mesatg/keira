@@ -106,3 +106,13 @@ def test_right_cheek_forces_fail_and_mirror_issue(tmp_path):
 )
 def test_only_mirror_issue(r, expected):
     assert only_mirror_issue(r) is expected
+
+
+def test_not_same_person_forces_fail(tmp_path):
+    ref = tmp_path / "ref.webp"
+    cand = tmp_path / "cand.png"
+    ref.write_bytes(b"R")
+    cand.write_bytes(b"C")
+    liar = result(passed=True, same_person=False)
+    r = check_image(FakeClaude([liar]), ref, cand, item())
+    assert r.passed is False and any("different person" in i for i in r.issues)

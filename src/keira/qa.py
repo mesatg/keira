@@ -60,6 +60,10 @@ def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: P
         {"type": "text", "text": _scene_text(item)},
     ]
     result = claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
+    if not result.same_person:
+        result.passed = False
+        if not any("different person" in i.lower() for i in result.issues):
+            result.issues.append("different person")
     if result.beauty_mark == "right_cheek":
         result.passed = False
         if not any("beauty mark" in i.lower() for i in result.issues):

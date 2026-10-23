@@ -92,7 +92,7 @@ def _week_plan(args, settings: Settings, state: dict) -> None:
     claude = _make_claude(settings)
     arc = load_arc(settings.data_dir, ws)
     if arc is None:
-        ensure_can_plan(_guard(settings), d, PLAN_WEEK_ESTIMATE, "plan_week")
+        ensure_can_plan(_guard(settings), None, PLAN_WEEK_ESTIMATE, "plan_week")
         arc = plan_week(claude, character, ws, recent_life_log(settings.data_dir, ws))
         save_arc(settings.data_dir, arc)
     print(f"week of {ws.isoformat()}: {arc.title}")

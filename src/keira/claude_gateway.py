@@ -4,13 +4,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from keira.config import CLAUDE_MODEL, CLAUDE_PRICES, Settings
 
 
 class ClaudeError(Exception):
     pass
+
+
+class ClaudeUnavailable(ClaudeError):
+    """Transient API/connection failure (not a content verdict); safe to retry later."""
 
 
 class ClaudeGateway:
@@ -37,16 +41,18 @@ class ClaudeGateway:
         effort: str,
     ) -> BaseModel:
         try:
-            response = self._client.messages.parse(
+            response = self._client.messages.create(
                 model=CLAUDE_MODEL,
                 max_tokens=16000,
                 system=system,
                 messages=[{"role": "user", "content": content}],
-                output_format=schema,
-                output_config={"effort": effort},
+                output_config={
+                    "effort": effort,
+                    "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)},
+                },
             )
         except anthropic.APIError as e:
-            raise ClaudeError(str(e)) from e
+            raise ClaudeUnavailable(str(e)) from e
         input_tokens = response.usage.input_tokens
         output_tokens = response.usage.output_tokens
         usd = (
@@ -75,6 +81,10 @@ class ClaudeGateway:
             raise ClaudeError(f"refusal: {category}")
         if response.stop_reason == "max_tokens":
             raise ClaudeError("max_tokens")
-        if response.parsed_output is None:
-            raise ClaudeError("no parsed output")
-        return response.parsed_output
+        text = next((b.text for b in response.content if getattr(b, "type", None) == "text"), None)
+        if text is None:
+            raise ClaudeError("invalid output: no text block")
+        try:
+            return schema.model_validate_json(text)
+        except ValidationError as e:
+            raise ClaudeError(f"invalid output: {e}") from e
