@@ -12,7 +12,7 @@ FONT_SIZE = 54
 WRAP_CHARS = 22
 STROKE = 3
 LINE_SPACING = 1.2
-TEXT_CENTER_Y = {"top": 0.18, "center": 0.50, "bottom": 0.72}
+TEXT_CENTER_Y = {"top": 0.22, "center": 0.50, "bottom": 0.72}
 
 
 def _cover(raw: Path, size: tuple[int, int]) -> Image.Image:

@@ -53,3 +53,11 @@ def test_life_log_newest_first_window_and_replace(tmp_path):
 
 def test_recent_life_log_missing_file(tmp_path):
     assert store.recent_life_log(tmp_path, before=D) == []
+
+
+def test_load_arc_from_older_schema_returns_none(tmp_path):
+    d = date(2026, 10, 26)
+    p = tmp_path / "arcs" / f"{d.isoformat()}.json"
+    p.parent.mkdir(parents=True)
+    p.write_text('{"week_start": "2026-10-26", "title": "old", "beats": ["a","b","c","d","e","f","g"]}', encoding="utf-8")
+    assert store.load_arc(tmp_path, d) is None

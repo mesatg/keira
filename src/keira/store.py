@@ -4,6 +4,8 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
+from pydantic import ValidationError
+
 from keira.content import DayPlan, WeeklyArc
 
 
@@ -22,7 +24,10 @@ def load_arc(data_dir: Path, week_start: date) -> WeeklyArc | None:
     path = Path(data_dir) / "arcs" / f"{week_start.isoformat()}.json"
     if not path.exists():
         return None
-    return WeeklyArc.model_validate_json(path.read_text(encoding="utf-8"))
+    try:
+        return WeeklyArc.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError:
+        return None  # saved by an older schema: re-plan the week
 
 
 def day_dir(data_dir: Path, d: date) -> Path:
