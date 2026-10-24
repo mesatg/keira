@@ -183,3 +183,8 @@ def test_qa_checks_body_build():
 def test_qa_checks_hand_anatomy_carefully():
     assert "two right hands" in QA_SYSTEM and "Count the fingers" in QA_SYSTEM
     assert "hand anatomy unclear" in QA_SYSTEM
+
+
+def test_qa_allows_meaningful_text_but_not_brands():
+    assert "meaningful background text is fine" in QA_SYSTEM
+    assert "brand visible" in QA_SYSTEM and "garbled text" in QA_SYSTEM

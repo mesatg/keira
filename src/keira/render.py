@@ -54,7 +54,7 @@ def render_reference(gateway, scene: Scene, reference_url: str, out_path: Path, 
         f"She wears {scene.outfit} and {scene.earrings}. Expression and body language: {scene.expression}. "
         f"Makeup, on her own natural skin tone (no face paint): {scene.makeup}. "
         "Keep her slim build and body proportions exactly as in the reference photo. "
-        "A candid smartphone photo, natural relaxed moment, realistic, tasteful, non-explicit, no text, no logos."
+        "A candid smartphone photo, natural relaxed moment, realistic, tasteful, non-explicit, no brand names, no logos."
     )
     result = gateway.run(
         "reference_edit",
