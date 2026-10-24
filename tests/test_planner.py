@@ -188,3 +188,7 @@ def test_system_prompt_body_language():
     assert "hands never just hang at her sides" in a
     assert "Energy matches the moment" in a
     assert "no specific hand gestures" not in a
+
+
+def test_system_prompt_text_matches_picture():
+    assert "the photo must show what the overlay talks about" in build_system_prompt(load_character())
