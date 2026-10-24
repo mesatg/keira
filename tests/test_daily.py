@@ -29,6 +29,8 @@ def make_plan(d=MON, feed=True, stories=5):
         PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=scene(), overlay_text=f"hi {i}")
         for i, t in enumerate(times, 1)
     ]
+    if len(items) > 1:
+        items[1].scene = items[1].scene.model_copy(update={"keira_visible": False})
     if feed:
         items.append(
             PlannedItem(id="feed", kind="feed", la_time=time(12), scene=scene(), caption="hello #virtualcreator")

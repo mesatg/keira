@@ -24,8 +24,13 @@ def plan(d: date, stories: list[PlannedItem], with_feed: bool) -> DayPlan:
     return DayPlan(date=d, arc_beat="beat", items=items, manual_tasks=[], life_log_entry="log")
 
 
+POV_SCENE = SCENE.model_copy(update={"keira_visible": False})
+
+
 def stories(times=STORY_TIMES) -> list[PlannedItem]:
-    return [story(i + 1, t) for i, t in enumerate(times)]
+    out = [story(i + 1, t) for i, t in enumerate(times)]
+    out[1] = out[1].model_copy(update={"scene": POV_SCENE})
+    return out
 
 
 MONDAY = date(2026, 10, 26)
@@ -137,3 +142,20 @@ def test_item_ids_must_be_safe_filenames():
     st[0] = story(1, STORY_TIMES[0]).model_copy(update={"id": "../evil"})
     errors = validate_day_plan(plan(d, st, with_feed=True))
     assert any("invalid item ids" in e for e in errors)
+
+
+def test_feed_must_show_keira():
+    p = valid_monday()
+    p.items[-1] = p.items[-1].model_copy(update={"scene": POV_SCENE})
+    assert has(validate_day_plan(p), "feed must show Keira")
+
+
+def test_needs_a_pov_story():
+    p = plan(TUESDAY, [story(i + 1, t) for i, t in enumerate(STORY_TIMES)], False)
+    assert has(validate_day_plan(p), "at least one POV story")
+
+
+def test_needs_a_story_showing_keira():
+    p = plan(TUESDAY, stories(), False)
+    p.items = [i.model_copy(update={"scene": POV_SCENE}) if i.kind == "story" else i for i in p.items]
+    assert has(validate_day_plan(p), "at least one story showing Keira")

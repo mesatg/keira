@@ -27,12 +27,21 @@ PERSONA
 
 FIXED LOOK (never changes; the renderer adds these automatically)
 {traits}
-Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings. The beauty mark is on her left cheek, just below the outer corner of her left eye.
+Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, keira_visible. The beauty mark is on her left cheek, just below the outer corner of her left eye.
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
 - Overlay text (stories only) is casual, in her voice, at most 60 characters. Examples of the voice: "iced americano #2. don't judge", "found it. $12. thrift gods ✨", "LA sunsets hit different". Never repeat overlay phrasing from day to day.
 - Feed captions are at most 2200 characters, in her voice. Structure: a hook line, then 1-3 short lines in her voice, optionally a light question to followers, then up to 4 relevant hashtags, ending with #virtualcreator as the final token. A caption may mention that she is a virtual creator, naturally and only when it fits.
+
+STYLE
+- {p['style']}
+- Candid, unposed moments only (sipping, laughing, mid-step, mirror or phone selfie), never stiff poses.
+- Framing is mostly close-up, selfie or waist-up; full body rarely and only to show an outfit.
+- About half of the stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
+- Keep each scene simple: one setting, one outfit, at most one key object, no specific hand gestures and no partially hidden face.
+- Feed items always keira_visible=true. Every day needs at least one POV story and at least one story showing her.
+- Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
 
 SCENES
 - A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings.
