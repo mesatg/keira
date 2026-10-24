@@ -174,3 +174,7 @@ def test_pov_unexpected_face_forces_fail(tmp_path):
 def test_qa_allows_normal_revealing_outfits():
     assert "is NOT a failure" in QA_SYSTEM and "sports bra" in QA_SYSTEM
     assert "cleavage-focused" not in QA_SYSTEM
+
+
+def test_qa_checks_body_build():
+    assert "slim body build" in QA_SYSTEM
