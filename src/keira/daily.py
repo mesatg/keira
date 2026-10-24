@@ -10,7 +10,7 @@ from keira.content import DayPlan, PlannedItem
 from keira.fal_gateway import GatewayError
 from keira.planner import plan_day, plan_week
 from keira.qa import check_image, only_mirror_issue
-from keira.render import render
+from keira.render import needs_reference_render, render, render_reference
 from keira.schedule import LA, to_tr, week_start
 from keira.store import (
     append_life_log,
@@ -77,12 +77,19 @@ def _produce(item, d, today, *, fal, claude, settings, character, lora, guard) -
     last = "no attempt"
     transient = False  # last failure was an outage, not a content verdict
     have_raw = raw.exists()  # paid earlier (interrupted run / QA was budget-blocked or down)
+    reference_url = None  # uploaded once, only if a special-look render needs it
     for _ in range(MAX_ATTEMPTS):
         if not have_raw:
             if not guard.can_spend(today, RENDER_ESTIMATE, "render"):
                 return "skipped", ""
             try:
-                render(fal, character, lora, item.scene, raw, image_size=size)
+                if needs_reference_render(item.scene):
+                    if reference_url is None:
+                        reference_url = fal.upload(REFERENCE_IMAGE)
+                    aspect = "9:16" if item.kind == "story" else "3:4"
+                    render_reference(fal, item.scene, reference_url, raw, aspect_ratio=aspect)
+                else:
+                    render(fal, character, lora, item.scene, raw, image_size=size)
             except GatewayError as e:
                 last = f"render failed: {e}"
                 transient = str(e) != "nsfw"

@@ -35,3 +35,45 @@ def render(gateway, character: Character, lora: LoraInfo, scene: Scene, out_path
     finally:
         tmp.unlink(missing_ok=True)
     return out_path
+
+
+DEFAULT_MAKEUP = "natural minimal makeup"
+
+
+def needs_reference_render(scene: Scene) -> bool:
+    """Special looks (themed makeup) come out far too faint through the LoRA, which
+    only ever saw natural makeup; the reference model renders them natively."""
+    return scene.keira_visible and scene.makeup.strip().lower() != DEFAULT_MAKEUP
+
+
+def render_reference(gateway, scene: Scene, reference_url: str, out_path: Path, *, aspect_ratio: str) -> Path:
+    from keira.dataset.generate import PROMPT_PREFIX
+
+    prompt = (
+        f"{PROMPT_PREFIX}{scene.framing}. Setting: {scene.setting}, {scene.lighting}. "
+        f"She wears {scene.outfit} and {scene.earrings}. Expression and body language: {scene.expression}. "
+        f"Makeup, on her own natural skin tone (no face paint): {scene.makeup}. "
+        "A candid smartphone photo, natural relaxed moment, realistic, tasteful, non-explicit, no text, no logos."
+    )
+    result = gateway.run(
+        "reference_edit",
+        {"prompt": prompt, "image_url": reference_url, "aspect_ratio": aspect_ratio,
+         "output_format": "png", "safety_tolerance": "2"},
+    )
+    try:
+        url = result["images"][0]["url"]
+        nsfw = result.get("has_nsfw_concepts", [False])[0]
+    except (KeyError, IndexError, TypeError) as e:
+        raise GatewayError(f"malformed result: {e!r}: {result!r}") from e
+    if nsfw:
+        raise GatewayError("nsfw")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + ".part")
+    try:
+        gateway.download(url, tmp)
+        tmp.replace(out_path)
+    except GatewayError as e:
+        raise GatewayError(f"download failed: {url}: {e}") from e
+    finally:
+        tmp.unlink(missing_ok=True)
+    return out_path
