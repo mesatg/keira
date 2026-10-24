@@ -64,6 +64,8 @@ def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: P
     ]
     result = claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
     if not item.scene.keira_visible:
+        if any("unexpected face" in i.lower() for i in result.issues):
+            result.passed = False
         return result
     if not result.same_person:
         result.passed = False

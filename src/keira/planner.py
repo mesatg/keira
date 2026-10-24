@@ -36,7 +36,7 @@ LANGUAGE AND TEXT
 
 STYLE
 - {p['style']}
-- Candid, unposed moments only (sipping, laughing, mid-step, mirror or phone selfie), never stiff poses.
+- Candid, unposed moments only (sipping, laughing, mid-step, front-camera selfie), never stiff poses.
 - Framing is mostly close-up, selfie or waist-up; full body rarely and only to show an outfit.
 - About half of the stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
 - Keep each scene simple: one setting, one outfit, at most one key object, no specific hand gestures and no partially hidden face.

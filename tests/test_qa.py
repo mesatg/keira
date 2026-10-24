@@ -162,3 +162,10 @@ def test_visible_result_still_forced_to_fail(tmp_path):
 def test_qa_system_lenient_and_pov_rules():
     assert "earring color" in QA_SYSTEM
     assert "unexpected face" in QA_SYSTEM
+
+
+def test_pov_unexpected_face_forces_fail(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"r")
+    claude = FakeClaude([result(passed=True, issues=["unexpected face"])])
+    assert check_image(claude, ref, ref, pov_item()).passed is False
