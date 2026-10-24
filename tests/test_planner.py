@@ -165,3 +165,9 @@ def test_system_prompt_has_style_pov_and_narrative_rules():
                    "poll", "post_1 always has keira_visible=true", "full body rarely"):
         assert needle in s
     assert "2026" not in s
+
+
+def test_plan_week_passes_creator_note():
+    claude = FakeClaude([ARC])
+    plan_week(claude, load_character(), MON, LOG, note="gothic halloween costume")
+    assert "Direction from the creator (follow it): gothic halloween costume" in claude.calls[0]["content"]

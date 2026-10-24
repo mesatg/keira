@@ -65,6 +65,7 @@ def _build_parser() -> argparse.ArgumentParser:
     wsub = week.add_subparsers(dest="action", required=True)
     wplan = wsub.add_parser("plan", help="plan the weekly arc (paid, Claude)")
     wplan.add_argument("--date", help="any date in the week, YYYY-MM-DD (default: tomorrow in LA)")
+    wplan.add_argument("--note", help="creator direction for this week's arc")
 
     day = sub.add_parser("day", help="daily production")
     dsub2 = day.add_subparsers(dest="action", required=True)
@@ -93,7 +94,9 @@ def _week_plan(args, settings: Settings, state: dict) -> None:
     arc = load_arc(settings.data_dir, ws)
     if arc is None:
         ensure_can_plan(_guard(settings), None, PLAN_WEEK_ESTIMATE, "plan_week")
-        arc = plan_week(claude, character, ws, recent_life_log(settings.data_dir, ws))
+        arc = plan_week(
+            claude, character, ws, recent_life_log(settings.data_dir, ws), note=args.note
+        )
         save_arc(settings.data_dir, arc)
     print(f"week of {ws.isoformat()}: {arc.title}")
     for name, beat in zip(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), arc.beats):

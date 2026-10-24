@@ -80,7 +80,13 @@ def _format_log(recent_log: list[tuple[date, str]], limit: int) -> str:
     return "\n".join(f"- {d.isoformat()}: {text}" for d, text in recent_log[:limit])
 
 
-def plan_week(claude, character: Character, week_start: date, recent_log: list[tuple[date, str]]) -> WeeklyArc:
+def plan_week(
+    claude,
+    character: Character,
+    week_start: date,
+    recent_log: list[tuple[date, str]],
+    note: str | None = None,
+) -> WeeklyArc:
     content = (
         f"Plan the small story arc for the week starting Monday {week_start.isoformat()}.\n"
         f"Return week_start={week_start.isoformat()}, a short title, and exactly 7 beats "
@@ -93,19 +99,21 @@ def plan_week(claude, character: Character, week_start: date, recent_log: list[t
         "exactly 2 different weekdays (same numbering) for reels, neither of them post_day.\n\n"
         f"Recent life log (newest first):\n{_format_log(recent_log, 14)}"
     )
+    if note:
+        content += f"\n\nDirection from the creator (follow it): {note}"
     system = build_system_prompt(character)
     arc = claude.parse("plan_week", system=system, content=content, schema=WeeklyArc, effort="high")
     errors = arc_errors(arc)
     if not errors:
         return arc
-    note = (
+    retry = (
         content
         + "\n\nYour previous arc:\n"
         + arc.model_dump_json()
         + "\n\nIt broke these rules. Return a corrected arc:\n"
         + "\n".join(f"- {e}" for e in errors)
     )
-    arc = claude.parse("plan_week", system=system, content=note, schema=WeeklyArc, effort="high")
+    arc = claude.parse("plan_week", system=system, content=retry, schema=WeeklyArc, effort="high")
     errors = arc_errors(arc)
     if errors:
         raise ClaudeError("invalid arc: " + "; ".join(errors))
