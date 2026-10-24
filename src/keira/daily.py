@@ -64,7 +64,7 @@ class DayReport:
 
 def _compose(item: PlannedItem, raw: Path, final: Path) -> None:
     if item.kind == "story":
-        to_story(raw, final, item.overlay_text)
+        to_story(raw, final, item.overlay_text, item.overlay_position)
     else:
         to_feed(raw, final)
 
@@ -168,8 +168,8 @@ def run_day(
 def summary_tr(plan: DayPlan, report: DayReport, arc_title: str | None = None) -> str:
     d = plan.date
     stories = sum(1 for i in plan.items if i.kind == "story")
-    feeds = sum(1 for i in plan.items if i.kind == "feed")
-    head = f"{stories} story" + (f" + {feeds} post" if feeds else "")
+    posts = sum(1 for i in plan.items if i.kind == "feed")
+    head = f"{stories} story" + (f" + 1 post ({posts} foto)" if posts else "")
     lines = [
         f"☀️ Keira'nın {d.day} {MONTHS_TR[d.month - 1]} günü — {head}",
         f"📖 Hikâye: {arc_title or plan.arc_beat}, {WEEKDAYS_TR[d.weekday()]}",
@@ -177,10 +177,17 @@ def summary_tr(plan: DayPlan, report: DayReport, arc_title: str | None = None) -
     ]
     for item in plan.items:
         tr = to_tr(d, item.la_time).strftime("%H:%M")
-        text = (item.overlay_text if item.kind == "story" else item.caption) or ""
-        text = text.splitlines()[0] if text else ""
-        label = "Post" if item.kind == "feed" else item.id
-        lines.append(f"• {tr} — {label}" + (f": {text[:50]}" if text else ""))
+        if item.kind == "feed":
+            if item.id != "post_1":
+                continue
+            text = (item.caption or "").splitlines()[0:1]
+            text = text[0] if text else ""
+            more = f" (+{posts - 1} foto)" if posts > 1 else ""
+            lines.append(f"• {tr} — Post" + (f": {text[:50]}" if text else "") + more)
+            continue
+        text = (item.overlay_text or "").splitlines()[0:1]
+        text = text[0] if text else ""
+        lines.append(f"• {tr} — {item.id}" + (f": {text[:50]}" if text else ""))
     lines.append("")
     if report.manual_tasks:
         lines.append("✋ Bugün elle:")

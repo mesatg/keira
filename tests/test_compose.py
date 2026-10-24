@@ -1,5 +1,7 @@
 import random
 
+import pytest
+
 from PIL import Image, ImageChops
 
 from keira.compose import to_feed, to_story, mirror, wrap_overlay
@@ -35,6 +37,16 @@ def test_overlay_changes_only_lower_half(tmp_path):
     bbox = ImageChops.difference(base, over).getbbox()
     assert bbox is not None
     assert bbox[1] > 1920 * 0.5
+
+
+@pytest.mark.parametrize("position,lo,hi", [("top", 0.05, 0.32), ("center", 0.36, 0.64), ("bottom", 0.62, 0.95)])
+def test_overlay_position_bands(tmp_path, position, lo, hi):
+    raw = _raw(tmp_path, (576, 1024))
+    base = _open(to_story(raw, tmp_path / "a.png", None))
+    over = _open(to_story(raw, tmp_path / f"{position}.png", "hello", position))
+    bbox = ImageChops.difference(base, over).getbbox()
+    assert bbox is not None
+    assert bbox[1] >= 1920 * lo and bbox[3] <= 1920 * hi
 
 
 def test_no_overlay_is_plain_resize(tmp_path):

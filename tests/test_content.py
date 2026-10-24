@@ -3,7 +3,7 @@ from datetime import date, time
 import pytest
 
 from keira.character import Scene
-from keira.content import DayPlan, PlannedItem, QAResult, WeeklyArc, validate_day_plan
+from keira.content import DayPlan, PlannedItem, QAResult, WeeklyArc, arc_errors, validate_day_plan
 
 SCENE = Scene(
     setting="cafe", outfit="denim jacket", lighting="soft", framing="selfie", expression="smile"
@@ -15,12 +15,15 @@ def story(i: int, t: time, overlay: str | None = "hi") -> PlannedItem:
     return PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=SCENE, overlay_text=overlay)
 
 
-def feed(caption: str = "nice day #virtualcreator") -> PlannedItem:
-    return PlannedItem(id="feed", kind="feed", la_time=time(12, 0), scene=SCENE, caption=caption)
+def feed(i: int = 1, caption: str | None = "nice day #virtualcreator") -> PlannedItem:
+    return PlannedItem(
+        id=f"post_{i}", kind="feed", la_time=time(12, 0), scene=SCENE,
+        caption=caption if i == 1 else None,
+    )
 
 
-def plan(d: date, stories: list[PlannedItem], with_feed: bool) -> DayPlan:
-    items = list(stories) + ([feed()] if with_feed else [])
+def plan(d: date, stories: list[PlannedItem], photos: int = 0) -> DayPlan:
+    items = list(stories) + [feed(i) for i in range(1, photos + 1)]
     return DayPlan(date=d, arc_beat="beat", items=items, manual_tasks=[], life_log_entry="log")
 
 
@@ -38,7 +41,7 @@ TUESDAY = date(2026, 10, 27)
 
 
 def valid_monday() -> DayPlan:
-    return plan(MONDAY, stories(), True)
+    return plan(MONDAY, stories(), 3)
 
 
 def has(msgs: list[str], word: str) -> bool:
@@ -46,71 +49,108 @@ def has(msgs: list[str], word: str) -> bool:
 
 
 def test_valid_plan_has_no_violations():
-    assert validate_day_plan(valid_monday()) == []
-    assert validate_day_plan(plan(TUESDAY, stories(), False)) == []
+    assert validate_day_plan(valid_monday(), post_day=True) == []
+    assert validate_day_plan(plan(TUESDAY, stories(), 0), post_day=False) == []
 
 
-def test_six_and_four_stories_ok_three_and_seven_not():
-    assert validate_day_plan(plan(TUESDAY, stories(STORY_TIMES + [time(20, 30)]), False)) == []
-    assert validate_day_plan(plan(TUESDAY, stories([STORY_TIMES[0], STORY_TIMES[1], STORY_TIMES[3], STORY_TIMES[4]]), False)) == []
-    assert has(validate_day_plan(plan(TUESDAY, stories(STORY_TIMES[:3]), False)), "4-6")
+def test_three_to_six_stories_ok_two_and_seven_not():
+    ok3 = stories([STORY_TIMES[0], STORY_TIMES[1], STORY_TIMES[4]])
+    assert validate_day_plan(plan(TUESDAY, ok3), post_day=False) == []
+    assert validate_day_plan(plan(TUESDAY, stories(STORY_TIMES + [time(20, 30)])), post_day=False) == []
+    two = stories([STORY_TIMES[0], STORY_TIMES[4]])
+    assert has(validate_day_plan(plan(TUESDAY, two), post_day=False), "3-6")
     seven = stories(STORY_TIMES + [time(20, 30), time(20, 45)])
-    assert has(validate_day_plan(plan(TUESDAY, seven, False)), "4-6")
+    assert has(validate_day_plan(plan(TUESDAY, seven), post_day=False), "3-6")
 
 
-def test_missing_evening_story():
-    p = plan(MONDAY, stories(STORY_TIMES[:4] + [time(16, 30)]), True)
-    assert has(validate_day_plan(p), "evening")
+def test_midday_and_afternoon_are_optional_morning_and_evening_required():
+    only_me = stories([time(8, 30), time(8, 45), time(20, 0)])
+    assert validate_day_plan(plan(TUESDAY, only_me), post_day=False) == []
+    no_evening = stories([time(8, 30), time(11, 30), time(16, 30)])
+    assert has(validate_day_plan(plan(TUESDAY, no_evening), post_day=False), "evening")
+    no_morning = stories([time(11, 30), time(16, 30), time(20, 0)])
+    assert has(validate_day_plan(plan(TUESDAY, no_morning), post_day=False), "morning")
 
 
-def test_overlay_too_long():
+def test_overlay_too_long_and_optional():
     p = valid_monday()
-    p.items[0].overlay_text = "x" * 61
-    assert has(validate_day_plan(p), "60")
-    p.items[0].overlay_text = "x" * 60
-    assert validate_day_plan(p) == []
+    p.items[0].overlay_text = "x" * 41
+    assert has(validate_day_plan(p, post_day=True), "40")
+    p.items[0].overlay_text = "x" * 40
+    assert validate_day_plan(p, post_day=True) == []
+    p.items[0].overlay_text = None
+    assert validate_day_plan(p, post_day=True) == []
 
 
-def test_feed_presence_rules():
-    assert has(validate_day_plan(plan(MONDAY, stories(), False)), "feed")
-    assert has(validate_day_plan(plan(TUESDAY, stories(), True)), "feed")
-    two = valid_monday()
-    two.items.append(feed().model_copy(update={"id": "feed2"}))
-    assert has(validate_day_plan(two), "feed")
+def test_overlay_position_defaults_bottom_and_rejects_unknown():
+    assert story(1, STORY_TIMES[0]).overlay_position == "bottom"
+    with pytest.raises(ValueError):
+        PlannedItem(id="story_1", kind="story", la_time=time(8), scene=SCENE, overlay_position="left")
 
 
-def test_feed_caption_rules():
+def test_post_presence_rules():
+    assert has(validate_day_plan(plan(MONDAY, stories()), post_day=True), "photo dump")
+    assert has(validate_day_plan(plan(TUESDAY, stories(), 3), post_day=False), "not allowed")
+
+
+def test_post_dump_is_three_to_seven_photos():
+    for n in (3, 7):
+        assert validate_day_plan(plan(MONDAY, stories(), n), post_day=True) == []
+    for n in (2, 8):
+        assert has(validate_day_plan(plan(MONDAY, stories(), n), post_day=True), "3-7")
+
+
+def test_post_1_carries_caption_others_do_not():
     p = valid_monday()
-    p.items[-1].caption = "no tag"
-    assert has(validate_day_plan(p), "#virtualcreator")
-    p.items[-1].caption = "a" * 2200 + " #virtualcreator"
-    assert has(validate_day_plan(p), "2200")
-    p.items[-1].caption = None
-    assert has(validate_day_plan(p), "#virtualcreator")
+    p.items[-3].caption = "no tag"
+    assert has(validate_day_plan(p, post_day=True), "#virtualcreator")
+    p.items[-3].caption = "a" * 300 + " #virtualcreator"
+    assert has(validate_day_plan(p, post_day=True), "300")
+    p.items[-3].caption = "a" * 284 + " #virtualcreator"
+    assert validate_day_plan(p, post_day=True) == []
+    p.items[-3].caption = None
+    assert has(validate_day_plan(p, post_day=True), "#virtualcreator")
+    p = valid_monday()
+    p.items[-1].caption = "extra #virtualcreator"
+    assert has(validate_day_plan(p, post_day=True), "post_3 must not have a caption")
+
+
+def test_post_1_must_show_keira_others_may_be_pov():
+    p = valid_monday()
+    p.items[-2] = p.items[-2].model_copy(update={"scene": POV_SCENE})
+    assert validate_day_plan(p, post_day=True) == []
+    p.items[-3] = p.items[-3].model_copy(update={"scene": POV_SCENE})
+    assert has(validate_day_plan(p, post_day=True), "post_1 feed must show Keira")
+
+
+def test_post_dump_needs_post_1():
+    p = valid_monday()
+    p.items[-3].id = "post_4"
+    assert has(validate_day_plan(p, post_day=True), "needs post_1")
 
 
 def test_story_outside_slot():
     p = valid_monday()
     p.items[3].la_time = time(14, 0)
-    assert has(validate_day_plan(p), "slot")
+    assert has(validate_day_plan(p, post_day=True), "slot")
 
 
 def test_duplicate_ids():
     p = valid_monday()
     p.items[1].id = "story_1"
-    assert has(validate_day_plan(p), "duplicate")
+    assert has(validate_day_plan(p, post_day=True), "duplicate")
 
 
 def test_story_with_caption_and_feed_with_overlay():
     p = valid_monday()
     p.items[0].caption = "oops"
     p.items[-1].overlay_text = "oops"
-    msgs = validate_day_plan(p)
+    msgs = validate_day_plan(p, post_day=True)
     assert has(msgs, "caption") and has(msgs, "overlay")
 
 
 def test_models_parse_permissively():
-    arc = WeeklyArc(week_start=MONDAY, title="t", beats=["a"] * 3)
+    arc = WeeklyArc(week_start=MONDAY, title="t", beats=["a"] * 3, post_day=2, reels_days=[0, 4])
     assert len(arc.beats) == 3
     r = QAResult(passed=True, same_person=True, beauty_mark="left_cheek", issues=[])
     assert r.passed
@@ -133,29 +173,39 @@ def test_offset_aware_la_time_is_made_naive():
     st[0] = PlannedItem.model_validate(
         {"id": "story_1", "kind": "story", "la_time": "08:30:00-07:00", "scene": SCENE.model_dump(), "overlay_text": "x"}
     )
-    assert validate_day_plan(plan(d, st, with_feed=True)) == []
+    assert validate_day_plan(plan(d, st, 3), post_day=True) == []
 
 
 def test_item_ids_must_be_safe_filenames():
     d = date(2026, 10, 26)
     st = stories()
     st[0] = story(1, STORY_TIMES[0]).model_copy(update={"id": "../evil"})
-    errors = validate_day_plan(plan(d, st, with_feed=True))
+    errors = validate_day_plan(plan(d, st, 3), post_day=True)
     assert any("invalid item ids" in e for e in errors)
 
 
-def test_feed_must_show_keira():
-    p = valid_monday()
-    p.items[-1] = p.items[-1].model_copy(update={"scene": POV_SCENE})
-    assert has(validate_day_plan(p), "feed must show Keira")
-
-
 def test_needs_a_pov_story():
-    p = plan(TUESDAY, [story(i + 1, t) for i, t in enumerate(STORY_TIMES)], False)
-    assert has(validate_day_plan(p), "at least one POV story")
+    p = plan(TUESDAY, [story(i + 1, t) for i, t in enumerate(STORY_TIMES)])
+    assert has(validate_day_plan(p, post_day=False), "at least one POV story")
 
 
 def test_needs_a_story_showing_keira():
-    p = plan(TUESDAY, stories(), False)
+    p = plan(TUESDAY, stories())
     p.items = [i.model_copy(update={"scene": POV_SCENE}) if i.kind == "story" else i for i in p.items]
-    assert has(validate_day_plan(p), "at least one story showing Keira")
+    assert has(validate_day_plan(p, post_day=False), "at least one story showing Keira")
+
+
+def arc(**kw) -> WeeklyArc:
+    base = dict(week_start=MONDAY, title="t", beats=["a"] * 7, post_day=2, reels_days=[0, 4])
+    return WeeklyArc(**{**base, **kw})
+
+
+def test_arc_errors():
+    assert arc_errors(arc()) == []
+    assert has(arc_errors(arc(beats=["a"] * 3)), "7 beats")
+    assert has(arc_errors(arc(post_day=7)), "post_day")
+    assert has(arc_errors(arc(post_day=-1)), "post_day")
+    assert has(arc_errors(arc(reels_days=[1])), "exactly 2")
+    assert has(arc_errors(arc(reels_days=[1, 1])), "distinct")
+    assert has(arc_errors(arc(reels_days=[1, 9])), "0 (Monday)")
+    assert has(arc_errors(arc(reels_days=[2, 4])), "not include post_day")

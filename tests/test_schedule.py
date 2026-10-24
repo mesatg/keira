@@ -1,6 +1,6 @@
 from datetime import date, time
 
-from keira.schedule import FEED_TIME, is_feed_day, slot_of, to_tr, week_start
+from keira.schedule import FEED_TIME, slot_of, to_tr, week_start
 
 
 def test_tr_times_across_dst():
@@ -12,8 +12,7 @@ def test_to_tr_is_aware_istanbul():
     assert str(to_tr(date(2026, 10, 31), time(8, 0)).tzinfo) == "Europe/Istanbul"
 
 
-def test_feed_days_and_week_start():
-    assert is_feed_day(date(2026, 10, 26)) and not is_feed_day(date(2026, 10, 27))
+def test_week_start_and_feed_time():
     assert week_start(date(2026, 11, 1)) == date(2026, 10, 26)
     assert week_start(date(2026, 10, 26)) == date(2026, 10, 26)
     assert FEED_TIME == time(12, 0)

@@ -10,7 +10,8 @@ from keira.planner import build_system_prompt, plan_day, plan_week
 
 MON = date(2026, 10, 26)
 TUE = date(2026, 10, 27)
-ARC = WeeklyArc(week_start=MON, title="The thrift jacket hunt", beats=[f"beat {i}" for i in range(7)])
+ARC = WeeklyArc(week_start=MON, title="The thrift jacket hunt", beats=[f"beat {i}" for i in range(7)],
+               post_day=0, reels_days=[1, 4])
 
 
 def scene() -> Scene:
@@ -32,8 +33,9 @@ def valid_plan(d: date, feed: bool) -> DayPlan:
         story(1, time(8, 30)), story(2, time(12, 0)), story(3, time(16, 0)), story(4, time(20, 0)),
     ]
     if feed:
-        items.append(PlannedItem(id="feed", kind="feed", la_time=time(12, 0), scene=scene(),
-                                 caption="hello #virtualcreator"))
+        for i in (1, 2, 3):
+            items.append(PlannedItem(id=f"post_{i}", kind="feed", la_time=time(12, 0), scene=scene(),
+                                     caption="hello #virtualcreator" if i == 1 else None))
     return DayPlan(date=d, arc_beat="beat 0", items=items, life_log_entry="wore the denim jacket")
 
 
@@ -59,7 +61,7 @@ def test_plan_day_passes_context():
     assert call["kind"] == "plan_day" and call["effort"] == "high" and call["schema"] is DayPlan
     text = user_text(call)
     assert "Monday 2026-10-26" in text
-    assert "feed day: yes" in text
+    assert "post day: yes" in text and "reels day: no" in text
     assert "beat 0" in text and ARC.title in text
     assert "sunny, 18–27°C" in text
     assert "NEWEST: found a green scarf" in text
@@ -70,7 +72,7 @@ def test_plan_day_non_feed_day_and_unknown_weather():
     claude = FakeClaude([valid_plan(TUE, False)])
     plan_day(claude, load_character(), TUE, ARC, [], None)
     text = user_text(claude.calls[0])
-    assert "feed day: no" in text
+    assert "post day: no" in text and "reels day: yes" in text
     assert "unknown" in text
 
 
@@ -80,7 +82,7 @@ def test_plan_day_retries_once_on_invalid():
     assert out.date == MON
     assert len(claude.calls) == 2
     second = user_text(claude.calls[1])
-    assert "need 4-6 stories, got 2" in second
+    assert "need 3-6 stories, got 2" in second
     assert invalid_plan(MON).model_dump_json() in second
     assert "NEWEST: found a green scarf" in second and "Monday 2026-10-26" in second
     assert claude.calls[0]["system"] == claude.calls[1]["system"]
@@ -107,8 +109,28 @@ def test_system_prompt_is_stable():
     a, b = build_system_prompt(c), build_system_prompt(c)
     assert a == b
     assert "2026" not in a
-    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "60 characters"):
+    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "40 characters", "300 characters", "overlay_position", "post_1", "front-camera selfies"):
         assert needle in a
+
+
+def test_system_prompt_drops_old_rules():
+    s = build_system_prompt(load_character())
+    for gone in ("60 characters", "2200", "Monday, Wednesday and Friday", "4 to 6", "single image", "every slot"):
+        assert gone not in s
+
+
+def test_plan_week_asks_for_schedule_and_retries_on_bad_days():
+    bad = ARC.model_copy(update={"post_day": 1, "reels_days": [1, 4]})
+    claude = FakeClaude([bad, ARC])
+    assert plan_week(claude, load_character(), MON, LOG) == ARC
+    assert "post_day" in user_text(claude.calls[0]) and "reels_days" in user_text(claude.calls[0])
+    assert "reels_days must not include post_day" in user_text(claude.calls[1])
+
+
+def test_plan_week_gives_up_on_bad_days():
+    bad = ARC.model_copy(update={"reels_days": [3, 3]})
+    with pytest.raises(ClaudeError, match="invalid arc"):
+        plan_week(FakeClaude([bad, bad]), load_character(), MON, LOG)
 
 
 def test_plan_week_retries_on_short_arc():
@@ -140,6 +162,6 @@ def test_system_prompt_has_style_pov_and_narrative_rules():
     assert "STYLE" in s
     assert c.persona["style"] in s
     for needle in ("keira_visible=false", "POV", "never stiff poses", "step-by-step",
-                   "poll", "Feed items always keira_visible=true", "full body rarely"):
+                   "poll", "post_1 always has keira_visible=true", "full body rarely"):
         assert needle in s
     assert "2026" not in s

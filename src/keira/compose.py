@@ -12,7 +12,7 @@ FONT_SIZE = 54
 WRAP_CHARS = 22
 STROKE = 3
 LINE_SPACING = 1.2
-TEXT_CENTER_Y = 0.72
+TEXT_CENTER_Y = {"top": 0.18, "center": 0.50, "bottom": 0.72}
 
 
 def _cover(raw: Path, size: tuple[int, int]) -> Image.Image:
@@ -35,14 +35,14 @@ def wrap_overlay(text: str) -> list[str]:
     return textwrap.wrap(text, width=WRAP_CHARS)
 
 
-def _draw_overlay(img: Image.Image, text: str) -> None:
+def _draw_overlay(img: Image.Image, text: str, position: str = "bottom") -> None:
     lines = wrap_overlay(text)
     if not lines:
         return
     font = ImageFont.truetype(str(FONT_FILE), FONT_SIZE)
     draw = ImageDraw.Draw(img)
     step = FONT_SIZE * LINE_SPACING
-    top = img.height * TEXT_CENTER_Y - step * len(lines) / 2
+    top = img.height * TEXT_CENTER_Y[position] - step * len(lines) / 2
     for i, line in enumerate(lines):
         draw.text(
             (img.width / 2, top + step * (i + 0.5)),
@@ -55,10 +55,10 @@ def _draw_overlay(img: Image.Image, text: str) -> None:
         )
 
 
-def to_story(raw: Path, out: Path, overlay_text: str | None) -> Path:
+def to_story(raw: Path, out: Path, overlay_text: str | None, position: str = "bottom") -> Path:
     img = _cover(raw, STORY_SIZE)
     if overlay_text:
-        _draw_overlay(img, overlay_text)
+        _draw_overlay(img, overlay_text, position)
     return _save_png(img, out)
 
 
