@@ -97,5 +97,7 @@ def extra_scenes() -> list[Scene]:
 
 
 def all_scenes() -> list[Scene]:
-    """Candidate numbers 1-36 come from dataset_scenes(), 37-48 from extra_scenes()."""
-    return dataset_scenes() + extra_scenes()
+    """Candidates 1-36: dataset_scenes(), 37-48: extra_scenes(), 49-78: expression_scenes()."""
+    from keira.dataset.expression_scenes import expression_scenes
+
+    return dataset_scenes() + extra_scenes() + expression_scenes()

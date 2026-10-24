@@ -181,3 +181,10 @@ def test_system_prompt_varies_expression_and_keeps_wardrobe():
 
 def test_fixed_traits_have_no_expression():
     assert not any("smile" in t for t in load_character().fixed_traits)
+
+
+def test_system_prompt_body_language():
+    a = build_system_prompt(load_character())
+    assert "hands never just hang at her sides" in a
+    assert "Energy matches the moment" in a
+    assert "no specific hand gestures" not in a

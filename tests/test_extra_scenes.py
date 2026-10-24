@@ -5,7 +5,7 @@ from keira.dataset.scenes import all_scenes, dataset_scenes, extra_scenes
 def test_extra_batch_numbers_follow_first_batch():
     assert len(extra_scenes()) == 12
     assert all_scenes()[:36] == dataset_scenes()
-    assert all_scenes()[36:] == extra_scenes()
+    assert all_scenes()[36:48] == extra_scenes()
 
 
 def test_extra_batch_avoids_signage_and_prints():
