@@ -71,6 +71,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dsub2 = day.add_subparsers(dest="action", required=True)
     drun = dsub2.add_parser("run", help="plan, render, check and compose a day (paid)")
     drun.add_argument("--date", help="YYYY-MM-DD (default: tomorrow in LA)")
+    drun.add_argument("--note", help="creator direction for this day's plan")
 
     sub.add_parser("budget", help="show today's and this month's spend")
     return p
@@ -111,7 +112,7 @@ def _day_run(args, settings: Settings, state: dict) -> None:
     fal = state["gateway"] = _make_gateway(settings)
     run_day(
         d, fal=fal, claude=claude, settings=settings, character=character,
-        lora=lora, guard=_guard(settings),
+        lora=lora, guard=_guard(settings), note=args.note,
     )
     summary = settings.data_dir / "days" / d.isoformat() / "summary_tr.md"
     print(summary.read_text(encoding="utf-8"))

@@ -120,7 +120,8 @@ def _produce(item, d, today, *, fal, claude, settings, character, lora, guard) -
 
 
 def run_day(
-    d: date, *, fal, claude, settings, character, lora, guard: BudgetGuard, today: date | None = None
+    d: date, *, fal, claude, settings, character, lora, guard: BudgetGuard, today: date | None = None,
+    note: str | None = None,
 ) -> DayReport:
     today = spend_day(today)
     data_dir = settings.data_dir
@@ -133,7 +134,9 @@ def run_day(
     plan = load_plan(data_dir, d)
     if plan is None:
         ensure_can_plan(guard, today, PLAN_DAY_ESTIMATE, "plan_day")
-        plan = plan_day(claude, character, d, arc, recent_life_log(data_dir, d), la_forecast(d))
+        plan = plan_day(
+            claude, character, d, arc, recent_life_log(data_dir, d), la_forecast(d), note=note
+        )
         save_plan(data_dir, plan)
 
     report = DayReport(date=d, manual_tasks=list(plan.manual_tasks))

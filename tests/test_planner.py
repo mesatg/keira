@@ -202,3 +202,15 @@ def test_system_prompt_allows_normal_revealing_outfits():
 def test_system_prompt_special_days_and_vibe():
     a = build_system_prompt(load_character())
     assert "Special days are big moments" in a and "at most 2 days a week" in a and "Makeup:" in a
+
+
+def test_system_prompt_full_life_menu():
+    a = build_system_prompt(load_character())
+    assert "A full life, not a loop" in a and "iced matcha" in a and "Coffee appears at most once a day" in a
+    assert "afterglow" in a
+
+
+def test_plan_day_passes_creator_note():
+    claude = FakeClaude([valid_plan(MON, True)])
+    plan_day(claude, load_character(), MON, ARC, LOG, "sunny", note="day after halloween")
+    assert "Direction from the creator (follow it): day after halloween" in claude.calls[0]["content"]

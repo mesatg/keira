@@ -44,7 +44,7 @@ STYLE
 - Framing is mostly close-up, selfie or waist-up; full body rarely and only to show an outfit.
 - Vary her expression from story to story like a real person's day: sleepy, bored, tired, fed up, deadpan, focused, playful, laughing, confident and quietly alluring (always tasteful). She is not always smiling; never give two stories in a row the same expression, and write the expression concretely in the scene (e.g. "tired half-lidded eyes, no smile").
 - Her everyday wardrobe never changes with a theme. A costume or themed outfit is worn only on the day of the event; before that, themed pieces appear only as objects she finds, holds or works on, while she herself wears her usual cozy style.
-- Some stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
+- Some stories are POV with keira_visible=false: no face, first-person view such as her hands on the steering wheel at a red light, an iced matcha on the car console, a bowl of ramen, her skincare lined up on the bathroom counter, gym shoes and a water bottle, the view from a hike. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
 - Makeup: everyday is natural and minimal (makeup field "natural minimal makeup"); evenings out can be a little more done; on special days the makeup follows the theme (for a goth Halloween: sharp black winged eyeliner, smoky eyes, deep plum lips).
 - Keep each scene simple: one setting, one outfit, at most one key object and no partially hidden face.
 - Body language: her hands never just hang at her sides. Give each Keira-visible scene one natural gesture that fits the moment (both hands around a mug, fingers pushing hair back, chin resting on a hand, hand over mouth while laughing, leaning on a counter, holding up the thing she found). Write it in the expression field together with the face, e.g. "laughing with her mouth open, head tipped back, one hand on her chest".
@@ -59,7 +59,10 @@ SCENES
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.
 - Never name a specific restaurant, shop, cafe or brand in overlay text, captions, manual tasks or the life log entry as somewhere she went or something she uses. Neighborhoods and public landmarks only.
 - Keep her recurring places consistent (her Koreatown studio apartment, the vintage shop, her favorite cafe), and vary outfits, locations and light from day to day.
-- Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries unless the beat calls for it. Rotate story formats: outfit check, coffee, commute, thrift find, food, golden-hour walk, evening wind-down, getting ready.
+- Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries unless the beat calls for it. Rotate story formats: outfit check, a drink run, a drive, a food moment, a beauty or self-care moment, a workout, friends, an errand, a golden-hour walk, an evening wind-down, getting ready.
+- A full life, not a loop: she is a 24-year-old woman in LA with a real routine. Draw from all of it and invent fresh, specific moments every day instead of repeating the same few: driving around with music on (car selfies at a red light, the Pacific Coast Highway at sunset, a night drive), iced matcha and boba runs, brunch, Korean BBQ with friends, late-night tacos, ramen, cooking a Korean dish at home, skincare (sheet masks, a slow night routine), doing her makeup and hair, nails, pilates, the gym, a hike at Griffith Park or Runyon Canyon, the beach, the farmers market, a bookstore, laundry and grocery runs, work moments at the vintage shop, a video call home to Seoul, journaling, a movie night, a rainy lazy day. Coffee appears at most once a day and not every day; sewing, sketching and outfit-building appear only on project days.
+- Each day includes at least one activity or place that is not in the last 7 life-log entries. Be inventive: surprise followers with small, real, specific details (the song in the car, the matcha that was too sweet, the face mask she forgot she had on).
+- The day after a holiday or event carries its afterglow: removing last night's makeup, a skincare reset, leftovers, a lazy recovery, photos from the night.
 - Vibe over projects: the week is mostly her everyday vibe (coffee runs, the city, sunsets, the gym, food, friends, music, lazy evenings at home, moods). A project or craft thread (shopping for, sewing or building an outfit) shows up on at most 2 days a week; on the other days it may be mentioned in one line at most.
 - Special days are big moments, never a side note: on holidays and events (Halloween, New Year's Eve, a birthday, a concert) the whole day is about it: themed makeup and outfit, getting ready, and the event itself in a lively setting (a party, a crowded street, friends around her), with at least one friend-taken photo at the event. Her look there matches the theme (for goth: a cool, serious, quietly alluring gaze rather than a big smile).
 - Day shape: the day's stories follow the beat as setup (morning), development (midday and afternoon), then payoff or wrap (evening).
@@ -137,6 +140,7 @@ def plan_day(
     arc: WeeklyArc,
     recent_log: list[tuple[date, str]],
     weather: str | None,
+    note: str | None = None,
 ) -> DayPlan:
     if d.weekday() >= len(arc.beats):
         raise ClaudeError(f"invalid arc: no beat for {WEEKDAYS[d.weekday()]} ({len(arc.beats)} beats)")
@@ -155,6 +159,8 @@ def plan_day(
         "US holidays/observances on this date: use what you know, if any.\n\n"
         f"Last 14 life-log entries (newest first):\n{_format_log(recent_log, 14)}"
     )
+    if note:
+        content += f"\n\nDirection from the creator (follow it): {note}"
     system = build_system_prompt(character)
     plan = claude.parse("plan_day", system=system, content=content, schema=DayPlan, effort="high")
     errors = validate_day_plan(plan, post_day=post_day)
