@@ -31,8 +31,14 @@ def _save_png(img: Image.Image, out: Path) -> Path:
     return out
 
 
+def renderable(text: str) -> str:
+    """Drop emoji and symbols the overlay font has no glyph for (they render as boxes)."""
+    kept = "".join(ch for ch in text if ord(ch) < 0x2000 or ch in "–—‘’“”…")
+    return " ".join(kept.split())
+
+
 def wrap_overlay(text: str) -> list[str]:
-    return textwrap.wrap(text, width=WRAP_CHARS)
+    return textwrap.wrap(renderable(text), width=WRAP_CHARS)
 
 
 def _draw_overlay(img: Image.Image, text: str, position: str = "bottom") -> None:

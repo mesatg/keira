@@ -71,3 +71,10 @@ def test_mirror_twice_restores(tmp_path):
     assert ImageChops.difference(_open(p), orig).getbbox() is not None
     mirror(p)
     assert ImageChops.difference(_open(p), orig).getbbox() is None
+
+
+def test_overlay_drops_emoji_the_font_cannot_draw():
+    from keira.compose import renderable
+    assert renderable("rainy friday ☔") == "rainy friday"
+    assert renderable("goth era unlocked 🖤 lol") == "goth era unlocked lol"
+    assert renderable("café – çok iyi") == "café – çok iyi"
