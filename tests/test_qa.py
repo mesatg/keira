@@ -169,3 +169,8 @@ def test_pov_unexpected_face_forces_fail(tmp_path):
     ref.write_bytes(b"r")
     claude = FakeClaude([result(passed=True, issues=["unexpected face"])])
     assert check_image(claude, ref, ref, pov_item()).passed is False
+
+
+def test_qa_allows_normal_revealing_outfits():
+    assert "is NOT a failure" in QA_SYSTEM and "sports bra" in QA_SYSTEM
+    assert "cleavage-focused" not in QA_SYSTEM
