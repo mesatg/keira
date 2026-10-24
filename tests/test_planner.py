@@ -214,3 +214,7 @@ def test_plan_day_passes_creator_note():
     claude = FakeClaude([valid_plan(MON, True)])
     plan_day(claude, load_character(), MON, ARC, LOG, "sunny", note="day after halloween")
     assert "Direction from the creator (follow it): day after halloween" in claude.calls[0]["content"]
+
+
+def test_system_prompt_keeps_hands_simple():
+    assert "Hands are where renders break" in build_system_prompt(load_character())
