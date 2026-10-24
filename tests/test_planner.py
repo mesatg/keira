@@ -171,3 +171,13 @@ def test_plan_week_passes_creator_note():
     claude = FakeClaude([ARC])
     plan_week(claude, load_character(), MON, LOG, note="gothic halloween costume")
     assert "Direction from the creator (follow it): gothic halloween costume" in claude.calls[0]["content"]
+
+
+def test_system_prompt_varies_expression_and_keeps_wardrobe():
+    a = build_system_prompt(load_character())
+    assert "not always smiling" in a and "bored" in a
+    assert "Her everyday wardrobe never changes with a theme" in a
+
+
+def test_fixed_traits_have_no_expression():
+    assert not any("smile" in t for t in load_character().fixed_traits)

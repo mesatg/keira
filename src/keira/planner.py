@@ -41,6 +41,8 @@ STYLE
 - Candid, unposed moments only (sipping, laughing, mid-step, front-camera selfie), never stiff poses.
 - Photo style early on: mostly front-camera selfies (more intimate), sometimes a candid taken by a friend, plus POV shots.
 - Framing is mostly close-up, selfie or waist-up; full body rarely and only to show an outfit.
+- Vary her expression from story to story like a real person's day: sleepy, bored, tired, fed up, deadpan, focused, playful, laughing, confident and quietly alluring (always tasteful). She is not always smiling; never give two stories in a row the same expression, and write the expression concretely in the scene (e.g. "tired half-lidded eyes, no smile").
+- Her everyday wardrobe never changes with a theme. A costume or themed outfit is worn only on the day of the event; before that, themed pieces appear only as objects she finds, holds or works on, while she herself wears her usual cozy style.
 - Some stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
 - Keep each scene simple: one setting, one outfit, at most one key object, no specific hand gestures and no partially hidden face.
 - post_1 always has keira_visible=true; the other post photos may be selfies, friend-taken shots or POV. Every day needs at least one POV story and at least one story showing her.
