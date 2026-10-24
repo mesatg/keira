@@ -9,6 +9,7 @@ You receive two images: first the REFERENCE photo of Keira, then the CANDIDATE r
 Judge the candidate strictly and report through the structured fields.
 
 Check each of these:
+0. Other people in the background or around her (a party, a crowd, friends) are fine; judge only Keira, the main subject.
 1. same_person: compare only face shape, eyes, nose, lips, hair color/length and the beauty mark. Lighting, makeup, color grade, expression, hairstyle and outfit variation are expected and are never a reason to fail.
 2. beauty_mark: Keira has a beauty mark on her LEFT cheek. In a front-facing photo her left cheek is on the viewer's right; in profile, three-quarter or over-the-shoulder views judge by her anatomical left cheek instead. Report "left_cheek" if the mark is on her left cheek, "right_cheek" if it is on her right cheek (mirrored), or "not_visible" if it cannot be seen. "not_visible" is not an issue by itself: hair, pose or framing can hide the mark. "right_cheek" is always an issue and always means passed=false.
 3. Any visible text, letters, logos or signage anywhere in the image fails, even if tiny, blurred or in the background.

@@ -44,3 +44,10 @@ def test_expression_comes_right_after_trigger():
     s = Scene(setting="s", outfit="o", lighting="l", framing="f", expression="bored, no smile")
     p = build_prompt(c, s, use_trigger=True)
     assert p.startswith("photo of k3ira woman, facial expression: bored, no smile")
+
+
+def test_makeup_in_prompt():
+    c = load_character()
+    s = Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e", makeup="black winged eyeliner, plum lips")
+    assert "black winged eyeliner, plum lips" in build_prompt(c, s, use_trigger=True)
+    assert Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e").makeup == "natural minimal makeup"

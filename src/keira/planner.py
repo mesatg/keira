@@ -27,7 +27,7 @@ PERSONA
 
 FIXED LOOK (never changes; the renderer adds these automatically)
 {traits}
-Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, keira_visible. The beauty mark is on her left cheek, just below the outer corner of her left eye.
+Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible. The beauty mark is on her left cheek, just below the outer corner of her left eye.
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
@@ -45,6 +45,7 @@ STYLE
 - Vary her expression from story to story like a real person's day: sleepy, bored, tired, fed up, deadpan, focused, playful, laughing, confident and quietly alluring (always tasteful). She is not always smiling; never give two stories in a row the same expression, and write the expression concretely in the scene (e.g. "tired half-lidded eyes, no smile").
 - Her everyday wardrobe never changes with a theme. A costume or themed outfit is worn only on the day of the event; before that, themed pieces appear only as objects she finds, holds or works on, while she herself wears her usual cozy style.
 - Some stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
+- Makeup: everyday is natural and minimal (makeup field "natural minimal makeup"); evenings out can be a little more done; on special days the makeup follows the theme (for a goth Halloween: sharp black winged eyeliner, smoky eyes, deep plum lips).
 - Keep each scene simple: one setting, one outfit, at most one key object and no partially hidden face.
 - Body language: her hands never just hang at her sides. Give each Keira-visible scene one natural gesture that fits the moment (both hands around a mug, fingers pushing hair back, chin resting on a hand, hand over mouth while laughing, leaning on a counter, holding up the thing she found). Write it in the expression field together with the face, e.g. "laughing with her mouth open, head tipped back, one hand on her chest".
 - Energy matches the moment: cozy and low-key most of the time, lively only when the story calls for it (something funny: open-mouth laugh; a win: a little fist pump; a setback: eye-roll, flat mouth). Never over the top.
@@ -52,13 +53,15 @@ STYLE
 - Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon (if used) show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
 
 SCENES
-- A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings.
+- A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings, makeup.
 - She is dressed for the situation and the content stays tasteful and non-explicit. Necklines, fitted clothes, sheer or lace tops, gym wear and sports bras are fine when the outfit calls for it; never nudity or underwear worn on its own.
 - No text, signs, logos or readable writing anywhere in the scene (overlay text is added later, never part of the image).
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.
 - Never name a specific restaurant, shop, cafe or brand in overlay text, captions, manual tasks or the life log entry as somewhere she went or something she uses. Neighborhoods and public landmarks only.
 - Keep her recurring places consistent (her Koreatown studio apartment, the vintage shop, her favorite cafe), and vary outfits, locations and light from day to day.
 - Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries unless the beat calls for it. Rotate story formats: outfit check, coffee, commute, thrift find, food, golden-hour walk, evening wind-down, getting ready.
+- Vibe over projects: the week is mostly her everyday vibe (coffee runs, the city, sunsets, the gym, food, friends, music, lazy evenings at home, moods). A project or craft thread (shopping for, sewing or building an outfit) shows up on at most 2 days a week; on the other days it may be mentioned in one line at most.
+- Special days are big moments, never a side note: on holidays and events (Halloween, New Year's Eve, a birthday, a concert) the whole day is about it: themed makeup and outfit, getting ready, and the event itself in a lively setting (a party, a crowded street, friends around her), with at least one friend-taken photo at the event. Her look there matches the theme (for goth: a cool, serious, quietly alluring gaze rather than a big smile).
 - Day shape: the day's stories follow the beat as setup (morning), development (midday and afternoon), then payoff or wrap (evening).
 - Pillars: across a week, aim to touch an outfit moment, an LA spot and a Seoul-vs-LA moment (in overlay text or a caption).
 
@@ -96,7 +99,9 @@ def plan_week(
         f"Plan the small story arc for the week starting Monday {week_start.isoformat()}.\n"
         f"Return week_start={week_start.isoformat()}, a short title, and exactly 7 beats "
         "(Monday to Sunday), one line each. The arc is a small everyday story that the daily "
-        "stories can advance: a goal, a mild obstacle, a small payoff. Keep it grounded in her "
+        "stories can advance: a goal, a mild obstacle, a small payoff. Keep most days about her everyday vibe; "
+        "a project thread (shopping, sewing, building an outfit) takes at most 2 days. If a holiday or event falls "
+        "in the week, its day is the week's big moment (themed look, the event itself, people around her). Keep it grounded in her "
         "life and continue naturally from the recent life log. Consider US holidays or "
         "observances that fall in this week.\n"
         "Also pick the week's schedule: post_day is the weekday of the photo-dump post "

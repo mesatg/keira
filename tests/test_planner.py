@@ -197,3 +197,8 @@ def test_system_prompt_text_matches_picture():
 def test_system_prompt_allows_normal_revealing_outfits():
     a = build_system_prompt(load_character())
     assert "gym wear and sports bras are fine" in a and "never nudity" in a
+
+
+def test_system_prompt_special_days_and_vibe():
+    a = build_system_prompt(load_character())
+    assert "Special days are big moments" in a and "at most 2 days a week" in a and "Makeup:" in a

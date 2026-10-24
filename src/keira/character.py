@@ -13,6 +13,7 @@ class Scene(BaseModel):
     framing: str
     expression: str
     earrings: str = "thin silver hoop earrings"
+    makeup: str = "natural minimal makeup"
     keira_visible: bool = True
 
 
@@ -56,6 +57,7 @@ def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
     parts.extend(
         [
             scene.framing,
+            scene.makeup,
             scene.outfit,
             scene.earrings,
             scene.setting,
