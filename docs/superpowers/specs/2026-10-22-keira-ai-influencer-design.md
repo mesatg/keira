@@ -53,10 +53,11 @@ Tarih: 2026-10-22 · Durum: Onay bekliyor
 
 | Tür | Sıklık | Not |
 |---|---|---|
-| Story | Her gün 4–6 kare, LA saatiyle 08–09 / 11–13 / 15–17 / 19–21 | Yazılar görselin içine basılır |
-| Feed postu | Haftada 3 | Carousel: kombin serisi, photo dump, haftanın özeti |
-| Reels | Haftada 2–3 | Seoul vs LA, bir parça–üç kombin, day in my life, seslendirmeli storytime |
+| Story | Her gün 3–6 kare, LA saatiyle 08–09 / 11–13 / 15–17 / 19–21 (sabah ve akşam şart) | Yaklaşık yarısı Keira'nın gözünden (POV); kısa, rahat yazılar, her story'de olmak zorunda değil, yeri görsele göre |
+| Feed postu | Haftada 1 (günü haftalık plan seçer) | Photo dump: 3–7 fotoğraf (videolar 2b'de), kısa caption |
+| Reels | Haftada 2 (günlerini haftalık plan seçer) | Video üretimi 2b'ye kadar sabah özetinde fikir olarak gelir |
 
+- **Tarz (kullanıcı geri bildirimi, 24 Ekim):** Rahat ve cozy giyim; poz yok, doğal anlar; başlangıçta çoğunlukla selfie, arada bir arkadaşın çektiği kareler; 20–30 yaş, chill bir dil.
 - **Haftalık hikâye çizgisi:** Her pazar o haftanın küçük bir hikâyesi kurulur, günlük story'ler bu hikâyeyi ilerletir.
 - **Hayat günlüğü:** Ne giydiği, nerede olduğu, hikâyenin hangi aşamada kaldığı kaydedilir. Sabit mekânlar (dairesi, dükkân, favori kafesi) hep aynı görünür.
 - **Gerçek dünya bağlamı:** LA'in hava durumu, bayramlar ve özel günler (Halloween, Thanksgiving vb.) içeriğe yansır.
