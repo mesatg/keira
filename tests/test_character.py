@@ -22,3 +22,18 @@ def test_prompt_with_trigger_starts_with_trigger():
     c = load_character()
     s = Scene(setting="a", outfit="b", lighting="c", framing="d", expression="e")
     assert build_prompt(c, s, use_trigger=True).startswith("photo of k3ira woman")
+
+
+def test_pov_prompt_has_no_trigger_traits_earrings_or_expression():
+    c = load_character()
+    s = Scene(setting="sunny kitchen", outfit="her hands in an oversized cream knit sleeve",
+              lighting="soft window light", framing="close-up of a coffee mug",
+              expression="EXPR", earrings="EARR", keira_visible=False)
+    p = build_prompt(c, s, use_trigger=True)
+    assert p.startswith("first-person POV smartphone photo, no face visible, close-up of a coffee mug")
+    assert c.trigger_word not in p
+    for t in c.fixed_traits:
+        assert t not in p
+    assert "EXPR" not in p and "EARR" not in p
+    assert "oversized cream knit sleeve" in p and "sunny kitchen" in p
+    assert p.endswith(c.safety_suffix) and c.style_suffix in p

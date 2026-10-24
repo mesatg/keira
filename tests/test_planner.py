@@ -21,7 +21,10 @@ def scene() -> Scene:
 
 
 def story(i: int, t: time) -> PlannedItem:
-    return PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=scene(), overlay_text="hi")
+    sc = scene()
+    if i == 2:
+        sc = sc.model_copy(update={"keira_visible": False})
+    return PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=sc, overlay_text="hi")
 
 
 def valid_plan(d: date, feed: bool) -> DayPlan:
@@ -129,3 +132,14 @@ def test_plan_day_missing_beat_raises():
     with pytest.raises(ClaudeError, match="invalid arc"):
         plan_day(claude, load_character(), date(2026, 10, 28), short, LOG, None)
     assert claude.calls == []
+
+
+def test_system_prompt_has_style_pov_and_narrative_rules():
+    c = load_character()
+    s = build_system_prompt(c)
+    assert "STYLE" in s
+    assert c.persona["style"] in s
+    for needle in ("keira_visible=false", "POV", "never stiff poses", "step-by-step",
+                   "poll", "Feed items always keira_visible=true", "full body rarely"):
+        assert needle in s
+    assert "2026" not in s

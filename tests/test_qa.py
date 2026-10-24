@@ -127,3 +127,45 @@ def test_system_prompt_requires_single_subtle_mark():
 def test_extra_mole_is_not_a_mirror_fix():
     r = result(passed=False, beauty_mark="right_cheek", issues=["extra mole"])
     assert only_mirror_issue(r) is False
+
+
+def pov_item() -> PlannedItem:
+    it = item()
+    return it.model_copy(update={"scene": it.scene.model_copy(update={"keira_visible": False})})
+
+
+def test_scene_text_says_keira_visible(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"r")
+    for it, expect in [(item(), "Keira visible: yes"), (pov_item(), "Keira visible: no")]:
+        claude = FakeClaude([result()])
+        check_image(claude, ref, ref, it)
+        assert expect in claude.calls[0]["content"][2]["text"]
+
+
+def test_pov_result_not_forced_to_fail(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"r")
+    claude = FakeClaude([result(same_person=False, beauty_mark="right_cheek")])
+    out = check_image(claude, ref, ref, pov_item())
+    assert out.passed is True
+    assert out.issues == []
+
+
+def test_visible_result_still_forced_to_fail(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"r")
+    out = check_image(FakeClaude([result(same_person=False)]), ref, ref, item())
+    assert out.passed is False and "different person" in out.issues
+
+
+def test_qa_system_lenient_and_pov_rules():
+    assert "earring color" in QA_SYSTEM
+    assert "unexpected face" in QA_SYSTEM
+
+
+def test_pov_unexpected_face_forces_fail(tmp_path):
+    ref = tmp_path / "r.png"
+    ref.write_bytes(b"r")
+    claude = FakeClaude([result(passed=True, issues=["unexpected face"])])
+    assert check_image(claude, ref, ref, pov_item()).passed is False

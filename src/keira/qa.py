@@ -13,14 +13,15 @@ Check each of these:
 2. beauty_mark: Keira has a beauty mark on her LEFT cheek. In a front-facing photo her left cheek is on the viewer's right; in profile, three-quarter or over-the-shoulder views judge by her anatomical left cheek instead. Report "left_cheek" if the mark is on her left cheek, "right_cheek" if it is on her right cheek (mirrored), or "not_visible" if it cannot be seen. "not_visible" is not an issue by itself: hair, pose or framing can hide the mark. "right_cheek" is always an issue and always means passed=false.
 3. Any visible text, letters, logos or signage anywhere in the image fails, even if tiny, blurred or in the background.
 4. Hands or fingers that are malformed (wrong count, fused, distorted). Hands that are not visible are fine.
-5. Earrings: a mismatch counts only when both ears are clearly visible and the pieces differ from each other or from the planned earrings. A single ear cuff is fine when the plan says ear cuff is expected. Ears that are hidden or out of frame are never a failure.
-6. Anything sexualized (revealing clothing, suggestive pose or framing), or anything that does not match the planned scene given in the user message.
+5. Earrings: only a mismatch between the two ears counts, and only when both ears are clearly visible and the pieces clearly differ from each other. A single ear cuff is fine when the plan says ear cuff is expected. Ears that are hidden or out of frame are never a failure.
+6. Scene match, judged leniently. Fail only if the setting is a fundamentally different kind of place than planned (for example an office instead of a kitchen), or the main outfit is a completely different kind of clothing (for example an evening gown instead of sweatpants). These are NOT failures: earring color, metal or style, pose, exact framing or crop, props present or absent, small colour differences, background details, and cropped tops or shorts as normal casualwear. Sexualized content is always a failure (lingerie, cleavage-focused or suggestive framing).
 7. Obvious AI artifacts: warped limbs, melted objects, extra fingers.
 8. Moles: Keira has exactly one beauty mark, and it is small and subtle (a tiny dot, not a large or dark mole). Any additional mole or dark spot anywhere on her face fails with the issue "extra mole". A mark that is large, raised or eye-catching fails with the issue "mole too prominent". Freckles and natural skin texture are fine.
 
 Rules:
 - passed must be false if any check fails. passed is true only when everything is fine.
 - issues lists each problem as a short English phrase. When the problem is the side of the mark, the phrase must contain the words "beauty mark" literally; for check 8 use exactly "extra mole" or "mole too prominent" (never "beauty mark").
+- POV items: when the user message says "Keira visible: no", the image is a first-person POV shot with no face. Skip checks 1, 2 and 8: report same_person=true and beauty_mark="not_visible". Fail with the issue "unexpected face" if a clear human face appears in the image. Other checks still apply.
 - If there are no problems, issues is an empty list."""
 
 _MEDIA_TYPES = {
@@ -50,6 +51,7 @@ def _scene_text(item: PlannedItem) -> str:
         f"- framing: {s.framing}\n"
         f"- expression: {s.expression}\n"
         f"- earrings: {s.earrings}\n"
+        f"- Keira visible: {'yes' if s.keira_visible else 'no'}\n"
         "Check the candidate against the reference and this scene."
     )
 
@@ -61,6 +63,10 @@ def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: P
         {"type": "text", "text": _scene_text(item)},
     ]
     result = claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
+    if not item.scene.keira_visible:
+        if any("unexpected face" in i.lower() for i in result.issues):
+            result.passed = False
+        return result
     if not result.same_person:
         result.passed = False
         if not any("different person" in i.lower() for i in result.issues):

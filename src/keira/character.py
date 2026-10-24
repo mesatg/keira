@@ -13,6 +13,7 @@ class Scene(BaseModel):
     framing: str
     expression: str
     earrings: str = "thin silver hoop earrings"
+    keira_visible: bool = True
 
 
 class Character(BaseModel):
@@ -33,6 +34,18 @@ def load_character(path: Path = CHARACTER_FILE) -> Character:
 
 
 def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
+    if not scene.keira_visible:
+        return ", ".join(
+            [
+                "first-person POV smartphone photo, no face visible",
+                scene.framing,
+                scene.outfit,
+                scene.setting,
+                scene.lighting,
+                c.style_suffix,
+                c.safety_suffix,
+            ]
+        )
     parts: list[str] = []
     if use_trigger:
         parts.append(f"photo of {c.trigger_word} woman")

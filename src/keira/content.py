@@ -86,6 +86,12 @@ def validate_day_plan(plan: DayPlan) -> list[str]:
         if name not in covered:
             errors.append(f"no story in the {name} slot")
 
+    if stories:
+        if not any(s.scene.keira_visible for s in stories):
+            errors.append("need at least one story showing Keira (keira_visible true)")
+        if all(s.scene.keira_visible for s in stories):
+            errors.append("need at least one POV story (keira_visible false)")
+
     if is_feed_day(plan.date):
         if len(feeds) != 1:
             errors.append(f"feed day needs exactly one feed item, got {len(feeds)}")
@@ -93,6 +99,8 @@ def validate_day_plan(plan: DayPlan) -> list[str]:
         errors.append("feed item not allowed on a non-feed day")
 
     for f in feeds:
+        if not f.scene.keira_visible:
+            errors.append(f"{f.id} feed must show Keira (keira_visible must be true)")
         if f.la_time != FEED_TIME:
             errors.append(f"{f.id} must be at {FEED_TIME:%H:%M} (feed time)")
         if f.overlay_text is not None:
