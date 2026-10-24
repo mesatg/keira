@@ -12,7 +12,7 @@ def _plan(d=D, entry="x"):
 
 def test_arc_roundtrip_in_non_ascii_dir(tmp_path):
     data = tmp_path / "Masaüstü" / "data"
-    arc = WeeklyArc(week_start=date(2026, 10, 19), title="Başlık ü", beats=["a"] * 7)
+    arc = WeeklyArc(week_start=date(2026, 10, 19), title="Başlık ü", beats=["a"] * 7, post_day=2, reels_days=[0, 4])
     assert store.load_arc(data, arc.week_start) is None
     store.save_arc(data, arc)
     assert (data / "arcs" / "2026-10-19.json").exists()
@@ -25,19 +25,19 @@ def test_plan_roundtrip_and_paths(tmp_path):
     assert store.load_plan(tmp_path, D).life_log_entry == "ğüşiöç"
     assert store.day_dir(tmp_path, D) == tmp_path / "days" / "2026-10-22"
     assert store.item_path(tmp_path, D, "story_1", "raw") == store.day_dir(tmp_path, D) / "items" / "story_1.raw.png"
-    assert store.item_path(tmp_path, D, "feed", "final") == store.day_dir(tmp_path, D) / "items" / "feed.png"
+    assert store.item_path(tmp_path, D, "post_1", "final") == store.day_dir(tmp_path, D) / "items" / "post_1.png"
     assert not list(tmp_path.rglob("*.tmp"))
 
 
 def test_item_status(tmp_path):
     assert store.item_status(tmp_path, D) == {}
     store.mark_item(tmp_path, D, "story_1", "ready")
-    store.mark_item(tmp_path, D, "feed", "failed", "qa: wrong face")
+    store.mark_item(tmp_path, D, "post_1", "failed", "qa: wrong face")
     st = store.item_status(tmp_path, D)
     assert st["story_1"]["status"] == "ready"
-    assert st["feed"] == {"status": "failed", "note": "qa: wrong face"}
-    store.mark_item(tmp_path, D, "feed", "ready")
-    assert store.item_status(tmp_path, D)["feed"]["status"] == "ready"
+    assert st["post_1"] == {"status": "failed", "note": "qa: wrong face"}
+    store.mark_item(tmp_path, D, "post_1", "ready")
+    assert store.item_status(tmp_path, D)["post_1"]["status"] == "ready"
 
 
 def test_life_log_newest_first_window_and_replace(tmp_path):
@@ -53,3 +53,11 @@ def test_life_log_newest_first_window_and_replace(tmp_path):
 
 def test_recent_life_log_missing_file(tmp_path):
     assert store.recent_life_log(tmp_path, before=D) == []
+
+
+def test_load_arc_from_older_schema_returns_none(tmp_path):
+    d = date(2026, 10, 26)
+    p = tmp_path / "arcs" / f"{d.isoformat()}.json"
+    p.parent.mkdir(parents=True)
+    p.write_text('{"week_start": "2026-10-26", "title": "old", "beats": ["a","b","c","d","e","f","g"]}', encoding="utf-8")
+    assert store.load_arc(tmp_path, d) is None

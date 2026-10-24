@@ -2,8 +2,8 @@ from datetime import date
 
 from keira.character import Character
 from keira.claude_gateway import ClaudeError
-from keira.content import DayPlan, WeeklyArc, validate_day_plan
-from keira.schedule import FEED_TIME, STORY_SLOTS, is_feed_day
+from keira.content import DayPlan, WeeklyArc, arc_errors, validate_day_plan
+from keira.schedule import FEED_TIME, STORY_SLOTS
 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -31,17 +31,20 @@ Never put facial features, hair, skin or the beauty mark in any scene field. Sce
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
-- Overlay text (stories only) is casual, in her voice, at most 60 characters. Examples of the voice: "iced americano #2. don't judge", "found it. $12. thrift gods ✨", "LA sunsets hit different". Never repeat overlay phrasing from day to day.
-- Feed captions are at most 2200 characters, in her voice. Structure: a hook line, then 1-3 short lines in her voice, optionally a light question to followers, then up to 4 relevant hashtags, ending with #virtualcreator as the final token. A caption may mention that she is a virtual creator, naturally and only when it fits.
+- Overlay voice: lowercase, short (at most 40 characters, often 2-6 words), casual punctuation (don't fuss over it), slang and emoji are fine. She sounds like a chill 20-30-year-old, gen-z/millennial. Examples: "iced americano #2 lol", "found it. thrift gods", "la sunsets hit different". Never repeat overlay phrasing from day to day.
+- Not every story needs text: skip overlay_text on stories where the image says enough (aim for 1-2 text-free stories a day).
+- Place the text where it fits: set overlay_position to "top", "center" or "bottom" (default bottom) so the text doesn't cover her face or the key object.
+- The post caption (post_1 only) is short and chill, at most 300 characters including hashtags, in her voice: a quick line or two, optionally a light question, up to 3 relevant hashtags, ending with #virtualcreator as the final token. A caption may mention that she is a virtual creator, naturally and only when it fits.
 
 STYLE
 - {p['style']}
 - Candid, unposed moments only (sipping, laughing, mid-step, front-camera selfie), never stiff poses.
+- Photo style early on: mostly front-camera selfies (more intimate), sometimes a candid taken by a friend, plus POV shots.
 - Framing is mostly close-up, selfie or waist-up; full body rarely and only to show an outfit.
-- About half of the stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
+- Some stories are POV with keira_visible=false: no face, first-person view such as her hand with coffee, breakfast plate, gym shoes and water bottle, the view from the window, the sewing project on her desk. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
 - Keep each scene simple: one setting, one outfit, at most one key object, no specific hand gestures and no partially hidden face.
-- Feed items always keira_visible=true. Every day needs at least one POV story and at least one story showing her.
-- Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
+- post_1 always has keira_visible=true; the other post photos may be selfies, friend-taken shots or POV. Every day needs at least one POV story and at least one story showing her.
+- Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon (if used) show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
 
 SCENES
 - A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings.
@@ -52,7 +55,7 @@ SCENES
 - Keep her recurring places consistent (her Koreatown studio apartment, the vintage shop, her favorite cafe), and vary outfits, locations and light from day to day.
 - Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries unless the beat calls for it. Rotate story formats: outfit check, coffee, commute, thrift find, food, golden-hour walk, evening wind-down, getting ready.
 - Day shape: the day's stories follow the beat as setup (morning), development (midday and afternoon), then payoff or wrap (evening).
-- Pillars: feed items are single images. Across a week, aim for at least one outfit feed post, one LA-spot feed post and one Seoul-vs-LA moment (in overlay text or a caption).
+- Pillars: across a week, aim to touch an outfit moment, an LA spot and a Seoul-vs-LA moment (in overlay text or a caption).
 
 RULES OF CONTENT
 - No product-result claims (she may show an item, never say it worked), no politics, no sensitive topics, no imitating real people.
@@ -61,13 +64,13 @@ RULES OF CONTENT
 - If the weather is "unknown", make no weather claim. Acknowledge holidays or observances lightly, with no religious or political framing, and skip them if unsure.
 
 SCHEDULE (all times are Los Angeles local time)
-Story slots, at least one story in every slot, 4 to 6 stories per day in total:
+Stories: 3 to 6 per day, each inside one of these slots, with at least one story in the morning slot and one in the evening slot (midday and afternoon are optional):
 {slots}
-Story ids are story_1, story_2, ... in time order.
-Feed days are Monday, Wednesday and Friday: exactly one feed item with id "feed" at {FEED_TIME:%H:%M}, a single image with a caption. On other days there is no feed item. Stories have overlay_text and no caption; the feed item has a caption and no overlay_text.
+Story ids are story_1, story_2, ... in time order. Stories have an optional overlay_text and no caption.
+Each week has one post and two reels. On the post day (the user message says "post day: yes") the plan has a photo dump of 3 to 7 items with kind "feed", ids post_1, post_2, ... (up to post_7), all at {FEED_TIME:%H:%M}. The dump tells the day or week in a loose order. post_1 carries the short caption; the other post items have no caption. Post items have no overlay_text. On other days there are no post items.
 
 MANUAL TASKS
-manual_tasks is what the user must do by hand, one short line each. Instagram's API cannot add polls, question stickers, links or trending music. If a story needs a poll or question sticker, list it (for example "Story 3: add a poll sticker: denim or leather?"). Reels are not generated yet: include at most one line per day starting with "Reels idea: " for a reel worth shooting. Otherwise leave the list empty.
+manual_tasks is what the user must do by hand, one short line each. Instagram's API cannot add polls, question stickers, links or trending music. If a story needs a poll or question sticker, list it (for example "Story 3: add a poll sticker: denim or leather?"). Reels are not generated yet (video production arrives in a later phase): on a reels day (the user message says "reels day: yes") add one line starting with "Reels idea: " describing the reel. On other days add no reels line. Otherwise leave the list empty.
 """
 
 
@@ -84,23 +87,28 @@ def plan_week(claude, character: Character, week_start: date, recent_log: list[t
         "(Monday to Sunday), one line each. The arc is a small everyday story that the daily "
         "stories can advance: a goal, a mild obstacle, a small payoff. Keep it grounded in her "
         "life and continue naturally from the recent life log. Consider US holidays or "
-        "observances that fall in this week.\n\n"
+        "observances that fall in this week.\n"
+        "Also pick the week's schedule: post_day is the weekday of the photo-dump post "
+        "(0=Monday .. 6=Sunday), best on a day whose beat has a visual payoff; reels_days is "
+        "exactly 2 different weekdays (same numbering) for reels, neither of them post_day.\n\n"
         f"Recent life log (newest first):\n{_format_log(recent_log, 14)}"
     )
     system = build_system_prompt(character)
     arc = claude.parse("plan_week", system=system, content=content, schema=WeeklyArc, effort="high")
-    if len(arc.beats) == 7:
+    errors = arc_errors(arc)
+    if not errors:
         return arc
     note = (
         content
-        + f"\n\nYour previous arc had {len(arc.beats)} beats, but exactly 7 are required "
-        "(Monday to Sunday). Previous arc:\n"
+        + "\n\nYour previous arc:\n"
         + arc.model_dump_json()
-        + "\nReturn a corrected arc."
+        + "\n\nIt broke these rules. Return a corrected arc:\n"
+        + "\n".join(f"- {e}" for e in errors)
     )
     arc = claude.parse("plan_week", system=system, content=note, schema=WeeklyArc, effort="high")
-    if len(arc.beats) != 7:
-        raise ClaudeError(f"invalid arc: need 7 beats, got {len(arc.beats)}")
+    errors = arc_errors(arc)
+    if errors:
+        raise ClaudeError("invalid arc: " + "; ".join(errors))
     return arc
 
 
@@ -115,20 +123,23 @@ def plan_day(
     if d.weekday() >= len(arc.beats):
         raise ClaudeError(f"invalid arc: no beat for {WEEKDAYS[d.weekday()]} ({len(arc.beats)} beats)")
     beat = arc.beats[d.weekday()]
+    post_day = d.weekday() == arc.post_day
+    reels_day = d.weekday() in arc.reels_days
     slots = "; ".join(f"{n} {a:%H:%M}-{b:%H:%M}" for n, (a, b) in STORY_SLOTS.items())
     content = (
         f"Plan the day: {WEEKDAYS[d.weekday()]} {d.isoformat()} (Los Angeles).\n"
-        f"feed day: {'yes' if is_feed_day(d) else 'no'}\n"
+        f"post day: {'yes' if post_day else 'no'}\n"
+        f"reels day: {'yes' if reels_day else 'no'}\n"
         f"Weekly arc: {arc.title}\n"
         f"Today's beat: {beat}\n"
-        f"Story slots: {slots} (4-6 stories, at least one per slot)\n"
+        f"Story slots: {slots} (3-6 stories, at least one in the morning and one in the evening slot)\n"
         f"LA weather: {weather or 'unknown'}\n"
         "US holidays/observances on this date: use what you know, if any.\n\n"
         f"Last 14 life-log entries (newest first):\n{_format_log(recent_log, 14)}"
     )
     system = build_system_prompt(character)
     plan = claude.parse("plan_day", system=system, content=content, schema=DayPlan, effort="high")
-    errors = validate_day_plan(plan)
+    errors = validate_day_plan(plan, post_day=post_day)
     if not errors:
         return plan
     note = (
@@ -139,7 +150,7 @@ def plan_day(
         + "\n".join(f"- {e}" for e in errors)
     )
     plan = claude.parse("plan_day", system=system, content=note, schema=DayPlan, effort="high")
-    errors = validate_day_plan(plan)
+    errors = validate_day_plan(plan, post_day=post_day)
     if errors:
         raise ClaudeError("invalid plan: " + "; ".join(errors))
     return plan

@@ -23,7 +23,7 @@ def scene():
     return Scene(setting="street", outfit="denim jacket", lighting="soft", framing="medium", expression="smile")
 
 
-def make_plan(d=MON, feed=True, stories=5):
+def make_plan(d=MON, feed=True, stories=5, photos=3):
     times = [time(8), time(11, 30), time(15, 30), time(19), time(20)][:stories]
     items = [
         PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=scene(), overlay_text=f"hi {i}")
@@ -32,9 +32,13 @@ def make_plan(d=MON, feed=True, stories=5):
     if len(items) > 1:
         items[1].scene = items[1].scene.model_copy(update={"keira_visible": False})
     if feed:
-        items.append(
-            PlannedItem(id="feed", kind="feed", la_time=time(12), scene=scene(), caption="hello #virtualcreator")
-        )
+        for i in range(1, photos + 1):
+            items.append(
+                PlannedItem(
+                    id=f"post_{i}", kind="feed", la_time=time(12), scene=scene(),
+                    caption="hello #virtualcreator" if i == 1 else None,
+                )
+            )
     return DayPlan(
         date=d, arc_beat="thrift day", items=items,
         manual_tasks=["Story 3: add a poll sticker"], life_log_entry="wore denim",
@@ -42,7 +46,7 @@ def make_plan(d=MON, feed=True, stories=5):
 
 
 def arc():
-    return WeeklyArc(week_start=MON, title="The Thrift Quest", beats=["b"] * 7)
+    return WeeklyArc(week_start=MON, title="The Thrift Quest", beats=["b"] * 7, post_day=0, reels_days=[2, 4])
 
 
 def ok():
@@ -60,7 +64,7 @@ def env(tmp_path, monkeypatch):
 
     def download(self, url, dest):
         dest.parent.mkdir(parents=True, exist_ok=True)
-        size = (576, 1024) if "feed" not in str(dest) else (768, 1024)
+        size = (576, 1024) if "post_" not in str(dest) else (768, 1024)
         Image.new("RGB", size, "gray").save(dest, format="PNG")
         return dest
 
@@ -70,7 +74,7 @@ def env(tmp_path, monkeypatch):
 
 
 def seed(tmp_path, plan):
-    save_arc(tmp_path, WeeklyArc(week_start=MON, title="t", beats=["b"] * 7))
+    save_arc(tmp_path, WeeklyArc(week_start=MON, title="t", beats=["b"] * 7, post_day=0, reels_days=[2, 4]))
     save_plan(tmp_path, plan)
 
 
@@ -83,15 +87,16 @@ def go(env, claude, fal, tmp_path, today=MON):
 
 
 def test_run_day_happy_path(tmp_path, env):
-    claude = FakeClaude([arc(), make_plan()] + [ok()] * 6)
-    fal = FakeGateway([render_result()] * 6)
+    claude = FakeClaude([arc(), make_plan()] + [ok()] * 8)
+    fal = FakeGateway([render_result()] * 8)
     report = go(env, claude, fal, tmp_path)
-    assert len(report.ready) == 6 and not report.failed
+    assert len(report.ready) == 8 and not report.failed
     items = tmp_path / "days" / "2026-10-26" / "items"
     assert Image.open(items / "story_1.png").size == (1080, 1920)
-    assert Image.open(items / "feed.png").size == (1080, 1350)
+    assert Image.open(items / "post_1.png").size == (1080, 1350)
     assert fal.calls[0][1]["image_size"] == "portrait_16_9"
     assert fal.calls[-1][1]["image_size"] == "portrait_4_3"
+    assert Image.open(items / "post_3.png").size == (1080, 1350)
     summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
     assert "18:00" in summary and "26 Ekim" in summary and "The Thrift Quest" in summary
     assert "✋ Bugün elle:" in summary and "poll sticker" in summary
@@ -99,13 +104,13 @@ def test_run_day_happy_path(tmp_path, env):
 
 
 def test_run_day_resumes_without_repaying(tmp_path, env):
-    claude = FakeClaude([arc(), make_plan()] + [ok()] * 6)
-    fal = FakeGateway([render_result()] * 6)
+    claude = FakeClaude([arc(), make_plan()] + [ok()] * 8)
+    fal = FakeGateway([render_result()] * 8)
     go(env, claude, fal, tmp_path)
     n_fal, n_claude = len(fal.calls), len(claude.calls)
     report = go(env, claude, fal, tmp_path)
     assert (len(fal.calls), len(claude.calls)) == (n_fal, n_claude)
-    assert len(report.ready) == 6
+    assert len(report.ready) == 8
 
 
 def test_qa_mirror_fix_costs_nothing(tmp_path, env):
@@ -292,3 +297,40 @@ def test_summary_bugun_shows_todays_spend(tmp_path, env):
     go(env, FakeClaude([ok()]), FakeGateway([render_result()]), tmp_path, today=date(2026, 10, 25))
     summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
     assert "Bugün: $1.25" in summary
+
+
+def test_photo_dump_renders_all_posts_at_feed_size(tmp_path, env):
+    seed(tmp_path, make_plan(stories=3, photos=3))
+    claude = FakeClaude([ok()] * 6)
+    fal = FakeGateway([render_result()] * 6)
+    report = go(env, claude, fal, tmp_path)
+    assert report.ready == ["story_1", "story_2", "story_3", "post_1", "post_2", "post_3"]
+    items = tmp_path / "days" / "2026-10-26" / "items"
+    for i in (1, 2, 3):
+        assert Image.open(items / f"post_{i}.png").size == (1080, 1350)
+    assert [c[1]["image_size"] for c in fal.calls[3:]] == ["portrait_4_3"] * 3
+    summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
+    assert "3 story + 1 post (3 foto)" in summary
+    assert "Post: hello #virtualcreator (+2 foto)" in summary
+    assert "post_2" not in summary
+
+
+def test_summary_without_post_and_single_photo():
+    from keira.daily import DayReport, summary_tr
+
+    plan = make_plan(feed=False, stories=2)
+    text = summary_tr(plan, DayReport(date=MON))
+    assert text.splitlines()[0].endswith("— 2 story") and "post" not in text.lower()
+    one = summary_tr(make_plan(stories=2, photos=1), DayReport(date=MON))
+    assert "2 story + 1 post (1 foto)" in one and "(+" not in one
+
+
+def test_overlay_position_reaches_compose(tmp_path, env, monkeypatch):
+    seen = []
+    real = daily.to_story
+    monkeypatch.setattr(daily, "to_story", lambda raw, out, text, pos="bottom": (seen.append(pos), real(raw, out, text, pos))[1])
+    plan = make_plan(feed=False, stories=1)
+    plan.items[0].overlay_position = "top"
+    seed(tmp_path, plan)
+    go(env, FakeClaude([ok()]), FakeGateway([render_result()]), tmp_path)
+    assert seen == ["top"]

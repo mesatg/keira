@@ -6,27 +6,47 @@ import re
 from pydantic import BaseModel, field_validator
 
 from keira.character import Scene
-from keira.schedule import FEED_TIME, STORY_SLOTS, is_feed_day, slot_of
+from keira.schedule import FEED_TIME, STORY_SLOTS, slot_of
 
-MAX_OVERLAY = 60
-MAX_CAPTION = 2200
+MAX_OVERLAY = 40
+MAX_CAPTION = 300
+REQUIRED_SLOTS = ("morning", "evening")
 CAPTION_TAG = "#virtualcreator"
-ITEM_ID_RE = re.compile(r"(story_\d+|feed)")
+ITEM_ID_RE = re.compile(r"(story_\d+|post_\d+)")
 
 
 class WeeklyArc(BaseModel):
     week_start: date  # a Monday
     title: str
     beats: list[str]  # 7 beats, Mon -> Sun
+    post_day: int  # 0=Mon..6=Sun: the day of the week's photo-dump post
+    reels_days: list[int]  # exactly 2 distinct weekdays, different from post_day
+
+
+def arc_errors(arc: WeeklyArc) -> list[str]:
+    errors: list[str] = []
+    if len(arc.beats) != 7:
+        errors.append(f"need exactly 7 beats (Monday to Sunday), got {len(arc.beats)}")
+    if not 0 <= arc.post_day <= 6:
+        errors.append(f"post_day must be 0 (Monday) to 6 (Sunday), got {arc.post_day}")
+    days = arc.reels_days
+    if len(days) != 2 or len(set(days)) != 2:
+        errors.append(f"reels_days must be exactly 2 distinct weekdays, got {days}")
+    if any(not 0 <= x <= 6 for x in days):
+        errors.append(f"reels_days values must be 0 (Monday) to 6 (Sunday), got {days}")
+    if arc.post_day in days:
+        errors.append("reels_days must not include post_day")
+    return errors
 
 
 class PlannedItem(BaseModel):
-    id: str  # "story_1".. / "feed"
+    id: str  # "story_1".. / "post_1"..
     kind: Literal["story", "feed"]
     la_time: time
     scene: Scene
-    overlay_text: str | None = None  # stories only, <= 60 chars
-    caption: str | None = None  # feed only, <= 2200, ends with #virtualcreator
+    overlay_text: str | None = None  # stories only, optional, <= 40 chars
+    overlay_position: Literal["top", "center", "bottom"] = "bottom"
+    caption: str | None = None  # post_1 only, <= 300, ends with #virtualcreator
 
     @field_validator("la_time")
     @classmethod
@@ -49,7 +69,7 @@ class QAResult(BaseModel):
     issues: list[str] = []
 
 
-def validate_day_plan(plan: DayPlan) -> list[str]:
+def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
     """Return human-readable rule violations (empty list = valid)."""
     errors: list[str] = []
     stories = [i for i in plan.items if i.kind == "story"]
@@ -58,13 +78,13 @@ def validate_day_plan(plan: DayPlan) -> list[str]:
     ids = [i.id for i in plan.items]
     bad_ids = [i for i in ids if not ITEM_ID_RE.fullmatch(i)]
     if bad_ids:
-        errors.append(f"invalid item ids (need story_<n> or feed): {', '.join(bad_ids)}")
+        errors.append(f"invalid item ids (need story_<n> or post_<n>): {', '.join(bad_ids)}")
     dupes = sorted({x for x in ids if ids.count(x) > 1})
     if dupes:
         errors.append(f"duplicate item ids: {', '.join(dupes)}")
 
-    if not 4 <= len(stories) <= 6:
-        errors.append(f"need 4-6 stories, got {len(stories)}")
+    if not 3 <= len(stories) <= 6:
+        errors.append(f"need 3-6 stories, got {len(stories)}")
 
     covered: set[str] = set()
     for s in stories:
@@ -82,7 +102,7 @@ def validate_day_plan(plan: DayPlan) -> list[str]:
             )
         if s.caption is not None:
             errors.append(f"{s.id} is a story and must not have a caption")
-    for name in STORY_SLOTS:
+    for name in REQUIRED_SLOTS:
         if name not in covered:
             errors.append(f"no story in the {name} slot")
 
@@ -92,22 +112,28 @@ def validate_day_plan(plan: DayPlan) -> list[str]:
         if all(s.scene.keira_visible for s in stories):
             errors.append("need at least one POV story (keira_visible false)")
 
-    if is_feed_day(plan.date):
-        if len(feeds) != 1:
-            errors.append(f"feed day needs exactly one feed item, got {len(feeds)}")
+    if post_day:
+        if not 3 <= len(feeds) <= 7:
+            errors.append(f"post day needs a photo dump of 3-7 post items, got {len(feeds)}")
+        if feeds and not any(f.id == "post_1" for f in feeds):
+            errors.append("post day needs post_1 (it carries the caption)")
     elif feeds:
-        errors.append("feed item not allowed on a non-feed day")
+        errors.append("post items not allowed on a non-post day")
 
     for f in feeds:
-        if not f.scene.keira_visible:
+        first = f.id == "post_1"
+        if first and not f.scene.keira_visible:
             errors.append(f"{f.id} feed must show Keira (keira_visible must be true)")
         if f.la_time != FEED_TIME:
             errors.append(f"{f.id} must be at {FEED_TIME:%H:%M} (feed time)")
         if f.overlay_text is not None:
             errors.append(f"{f.id} is a feed item and must not have overlay_text")
-        if not f.caption or not f.caption.endswith(CAPTION_TAG):
-            errors.append(f"{f.id} caption must end with {CAPTION_TAG}")
-        if f.caption and len(f.caption) > MAX_CAPTION:
-            errors.append(f"{f.id} caption is {len(f.caption)} chars, max {MAX_CAPTION}")
+        if first:
+            if not f.caption or not f.caption.endswith(CAPTION_TAG):
+                errors.append(f"{f.id} caption must end with {CAPTION_TAG}")
+            if f.caption and len(f.caption) > MAX_CAPTION:
+                errors.append(f"{f.id} caption is {len(f.caption)} chars, max {MAX_CAPTION}")
+        elif f.caption is not None:
+            errors.append(f"{f.id} must not have a caption (only post_1 does)")
 
     return errors

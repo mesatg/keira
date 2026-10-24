@@ -11,7 +11,6 @@ STORY_SLOTS: dict[str, tuple[time, time]] = {
     "evening": (time(19, 0), time(21, 0)),
 }
 
-FEED_WEEKDAYS = {0, 2, 4}
 FEED_TIME = time(12, 0)
 
 
@@ -21,10 +20,6 @@ def slot_of(t: time) -> str | None:
         if start <= t <= end:
             return name
     return None
-
-
-def is_feed_day(d: date) -> bool:
-    return d.weekday() in FEED_WEEKDAYS
 
 
 def week_start(d: date) -> date:
