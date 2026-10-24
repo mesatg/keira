@@ -49,11 +49,13 @@ def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
     parts: list[str] = []
     if use_trigger:
         parts.append(f"photo of {c.trigger_word} woman")
+    # Expression goes first: the LoRA was trained mostly on smiling photos and
+    # drifts back to a smile when the expression comes late in the prompt.
+    parts.append(f"facial expression: {scene.expression}")
     parts.extend(c.fixed_traits)
     parts.extend(
         [
             scene.framing,
-            scene.expression,
             scene.outfit,
             scene.earrings,
             scene.setting,

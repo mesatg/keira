@@ -100,6 +100,8 @@ def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
             errors.append(
                 f"{s.id} overlay_text is {len(s.overlay_text)} chars, max {MAX_OVERLAY}"
             )
+        if s.overlay_text and s.scene.keira_visible and s.overlay_position != "bottom":
+            errors.append(f"{s.id} shows Keira, so overlay_position must be bottom (not over her face)")
         if s.caption is not None:
             errors.append(f"{s.id} is a story and must not have a caption")
     for name in REQUIRED_SLOTS:

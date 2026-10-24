@@ -37,3 +37,10 @@ def test_pov_prompt_has_no_trigger_traits_earrings_or_expression():
     assert "EXPR" not in p and "EARR" not in p
     assert "oversized cream knit sleeve" in p and "sunny kitchen" in p
     assert p.endswith(c.safety_suffix) and c.style_suffix in p
+
+
+def test_expression_comes_right_after_trigger():
+    c = load_character()
+    s = Scene(setting="s", outfit="o", lighting="l", framing="f", expression="bored, no smile")
+    p = build_prompt(c, s, use_trigger=True)
+    assert p.startswith("photo of k3ira woman, facial expression: bored, no smile")

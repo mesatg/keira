@@ -209,3 +209,11 @@ def test_arc_errors():
     assert has(arc_errors(arc(reels_days=[1, 1])), "distinct")
     assert has(arc_errors(arc(reels_days=[1, 9])), "0 (Monday)")
     assert has(arc_errors(arc(reels_days=[2, 4])), "not include post_day")
+
+
+def test_visible_story_overlay_must_be_bottom():
+    from keira.content import DayPlan
+    s = story(1, time(8, 30))
+    s = s.model_copy(update={"overlay_position": "top"})
+    plan = DayPlan(date=date(2026, 10, 27), arc_beat="b", items=[s], life_log_entry="x")
+    assert any("must be bottom" in e for e in validate_day_plan(plan, post_day=False))
