@@ -36,7 +36,7 @@ def test_check_image_builds_two_images_then_text(tmp_path):
     assert out is expected
     call = claude.calls[0]
     assert call["kind"] == "qa"
-    assert call["effort"] == "low"
+    assert call["effort"] == "medium"
     assert call["schema"] is QAResult
     assert call["system"] == QA_SYSTEM
     blocks = call["content"]
@@ -178,3 +178,8 @@ def test_qa_allows_normal_revealing_outfits():
 
 def test_qa_checks_body_build():
     assert "slim body build" in QA_SYSTEM
+
+
+def test_qa_checks_hand_anatomy_carefully():
+    assert "two right hands" in QA_SYSTEM and "Count the fingers" in QA_SYSTEM
+    assert "hand anatomy unclear" in QA_SYSTEM

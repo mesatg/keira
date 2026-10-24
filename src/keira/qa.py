@@ -13,7 +13,7 @@ Check each of these:
 1. same_person: compare only face shape, eyes, nose, lips, hair color/length, the beauty mark and her slim body build (a clearly heavier or differently proportioned figure is a different person). Lighting, makeup, color grade, expression, hairstyle and outfit variation are expected and are never a reason to fail.
 2. beauty_mark: Keira has a beauty mark on her LEFT cheek. In a front-facing photo her left cheek is on the viewer's right; in profile, three-quarter or over-the-shoulder views judge by her anatomical left cheek instead. Report "left_cheek" if the mark is on her left cheek, "right_cheek" if it is on her right cheek (mirrored), or "not_visible" if it cannot be seen. "not_visible" is not an issue by itself: hair, pose or framing can hide the mark. "right_cheek" is always an issue and always means passed=false.
 3. Any visible text, letters, logos or signage anywhere in the image fails, even if tiny, blurred or in the background.
-4. Hands or fingers that are malformed (wrong count, fused, distorted). Hands that are not visible are fine.
+4. Hands and fingers, checked carefully every time (this is where renders fail most): look at each visible hand on its own. Count the fingers (exactly five, one of them a thumb on the correct side). Check that joints bend naturally, fingers are not fused, bent backwards, melted, overly long or merged with the object they hold. Check that the hands belong to plausible arms: one person has one left and one right hand; two left hands or two right hands (for example a POV shot where both hands on a steering wheel or a cup have the thumb on the same side), a third hand, or a hand with no arm is a failure. If you are not sure a hand is anatomically correct, fail it with the issue "hand anatomy unclear". Hands that are not visible are fine.
 5. Earrings: only a mismatch between the two ears counts, and only when both ears are clearly visible and the pieces clearly differ from each other. A single ear cuff is fine when the plan says ear cuff is expected. Ears that are hidden or out of frame are never a failure.
 6. Scene match, judged leniently. Fail only if the setting is a fundamentally different kind of place than planned (for example an office instead of a kitchen), or the main outfit is a completely different kind of clothing (for example an evening gown instead of sweatpants). These are NOT failures: earring color, metal or style, pose, exact framing or crop, props present or absent, small colour differences, background details, and cropped tops or shorts as normal casualwear. Clothing that shows cleavage, her figure, a bra under a sheer or lace top, a sports bra, leggings or a bare midriff is normal when the outfit calls for it (gym, going out, a lace blouse) and is NOT a failure. Fail only explicit content: nudity, underwear worn on its own as the outfit, or a sexually explicit pose.
 7. Obvious AI artifacts: warped limbs, melted objects, extra fingers.
@@ -63,7 +63,8 @@ def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: P
         _image_block(candidate),
         {"type": "text", "text": _scene_text(item)},
     ]
-    result = claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="low")
+    # medium effort: hand anatomy (mirrored or extra hands, finger counts) needs real looking, low missed it
+    result = claude.parse("qa", system=QA_SYSTEM, content=content, schema=QAResult, effort="medium")
     if not item.scene.keira_visible:
         if any("unexpected face" in i.lower() for i in result.issues):
             result.passed = False
