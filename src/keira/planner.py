@@ -54,6 +54,7 @@ STYLE
 SCENES
 - A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings.
 - She is always fully clothed, tasteful and non-suggestive.
+- Lace, mesh or sheer pieces are always written as opaque and lined, worn over a black camisole or high-neck top (e.g. "opaque lined black lace high-neck blouse over a black camisole"); never visible underwear, never low necklines.
 - No text, signs, logos or readable writing anywhere in the scene (overlay text is added later, never part of the image).
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.
 - Never name a specific restaurant, shop, cafe or brand in overlay text, captions, manual tasks or the life log entry as somewhere she went or something she uses. Neighborhoods and public landmarks only.

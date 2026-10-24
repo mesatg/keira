@@ -192,3 +192,7 @@ def test_system_prompt_body_language():
 
 def test_system_prompt_text_matches_picture():
     assert "the photo must show what the overlay talks about" in build_system_prompt(load_character())
+
+
+def test_system_prompt_lace_is_opaque():
+    assert "never visible underwear" in build_system_prompt(load_character())
