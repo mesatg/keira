@@ -1,12 +1,14 @@
 import json
 import logging
-from datetime import date
+import secrets
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
 from typing import Callable
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from keira import approval
+from keira import approval, jobs
 from keira.config import Settings
 from keira.publisher import media_path
 from keira.whatsapp import parse_webhook, verify_signature
@@ -14,8 +16,36 @@ from keira.whatsapp import parse_webhook, verify_signature
 log = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings, *, wa, run_regen: Callable[[date], None]) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+def create_app(
+    settings: Settings,
+    *,
+    wa,
+    run_regen: Callable[[date], None],
+    ig=None,
+    run_day: Callable[[date], object] | None = None,
+    scheduler=None,
+) -> FastAPI:
+    """scheduler (a started-in-lifespan APScheduler) is optional; tests leave it out."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if scheduler is not None:
+            scheduler.start()
+        try:
+            yield
+        finally:
+            if scheduler is not None:
+                scheduler.shutdown(wait=False)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.scheduler = scheduler
+    deps = jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen)
+
+    def require_admin(authorization: str | None = Header(None)) -> None:
+        expected = settings.admin_token
+        scheme, _, given = (authorization or "").partition(" ")
+        if not expected or scheme.lower() != "bearer" or not secrets.compare_digest(given, expected):
+            raise HTTPException(status_code=403)
 
     @app.get("/health")
     def health() -> dict:
@@ -70,5 +100,15 @@ def create_app(settings: Settings, *, wa, run_regen: Callable[[date], None]) -> 
         if path is None:
             raise HTTPException(status_code=404)
         return FileResponse(path, media_type="image/png")
+
+    @app.post("/admin/run/{job}", dependencies=[Depends(require_admin)])
+    def admin_run(job: str, background: BackgroundTasks) -> dict:
+        if job not in jobs.JOB_NAMES:
+            raise HTTPException(status_code=404)
+        needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig}
+        if job in needs and needs[job] is None:
+            raise HTTPException(status_code=503, detail="job not configured")
+        background.add_task(jobs.run_job, job, settings, deps, datetime.now(timezone.utc))
+        return {"ok": True, "job": job}
 
     return app

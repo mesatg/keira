@@ -1,4 +1,6 @@
+import json
 import time
+from pathlib import Path
 
 import httpx
 
@@ -13,18 +15,28 @@ class InstagramGateway:
     """The only place that talks to the Instagram Graph API. Never echoes the access token."""
 
     def __init__(self, settings: Settings, client: httpx.Client | None = None):
-        if not settings.ig_access_token:
+        self._token_file = Path(settings.data_dir) / "secrets" / "ig_token.json"
+        if not settings.ig_access_token and not self._file_token():
             raise InstagramError("IG_ACCESS_TOKEN is not set (put it in .env)")
         if not settings.ig_user_id:
             raise InstagramError("IG_USER_ID is not set (put it in .env)")
-        self._token = settings.ig_access_token
+        self._env_token = settings.ig_access_token
         self._user_id = settings.ig_user_id
         self._client = client or httpx.Client(timeout=30)
+
+    def _file_token(self) -> str | None:
+        """Token written by the weekly refresh job; it wins over the (older) env token."""
+        try:
+            body = json.loads(self._token_file.read_text(encoding="utf-8"))
+            token = body.get("access_token")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return token if isinstance(token, str) and token else None
 
     def _request(
         self, method: str, path: str, *, params: dict | None = None, data: dict | None = None
     ) -> dict:
-        query = {**(params or {}), "access_token": self._token}
+        query = {**(params or {}), "access_token": self._file_token() or self._env_token}
         try:
             resp = self._client.request(method, f"{IG_BASE}/{path}", params=query, data=data, timeout=30)
         except httpx.HTTPError as e:

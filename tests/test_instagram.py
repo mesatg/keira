@@ -193,3 +193,27 @@ def test_refresh_token_non_numeric_expiry():
     gw = make(lambda r: httpx.Response(200, json={"access_token": "N", "expires_in": "soon"}))
     with pytest.raises(InstagramError, match="Unexpected"):
         gw.refresh_token()
+
+
+def _token_gateway(tmp_path, seen):
+    def handler(request):
+        seen.append(request.url.params["access_token"])
+        return httpx.Response(200, json={"id": "1"})
+
+    settings = Settings(ig_access_token="ENV-TOKEN", ig_user_id="42", data_dir=tmp_path)
+    return InstagramGateway(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_prefers_token_from_secrets_file(tmp_path):
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "ig_token.json").write_text('{"access_token": "FILE-TOKEN"}', encoding="utf-8")
+    seen = []
+    _token_gateway(tmp_path, seen).create_story("https://x/y")
+    assert seen == ["FILE-TOKEN"]
+
+
+def test_falls_back_to_env_token_without_file(tmp_path):
+    seen = []
+    _token_gateway(tmp_path, seen).create_story("https://x/y")
+    assert seen == ["ENV-TOKEN"]
