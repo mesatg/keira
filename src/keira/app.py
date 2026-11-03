@@ -2,10 +2,11 @@ from datetime import date
 from typing import Callable
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 
 from keira import approval
 from keira.config import Settings
+from keira.publisher import media_path
 from keira.whatsapp import parse_webhook, verify_signature
 
 
@@ -42,5 +43,12 @@ def create_app(settings: Settings, *, wa, run_regen: Callable[[date], None]) -> 
             if regen_day is not None:
                 background.add_task(run_regen, regen_day)
         return {"ok": True}
+
+    @app.get("/media/{token}")
+    def media(token: str) -> FileResponse:
+        path = media_path(settings.data_dir, token)
+        if path is None:
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="image/png")
 
     return app
