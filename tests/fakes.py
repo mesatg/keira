@@ -112,3 +112,28 @@ class FakeInstagram:
     def refresh_token(self) -> tuple[str, int]:
         self._record("refresh_token")
         return "fake-refreshed-token", 5184000
+
+
+class FakeWhatsApp:
+    """Test double for WhatsAppGateway; records sent messages as (method, args) tuples."""
+
+    def __init__(self, fail_on: dict[str, Exception] | None = None):
+        self.fail_on = dict(fail_on or {})
+        self.sent: list[tuple[str, tuple]] = []
+
+    def _record(self, name: str, *args) -> None:
+        self.sent.append((name, args))
+        if name in self.fail_on:
+            raise self.fail_on[name]
+
+    def send_template(self, name: str, lang: str, body_params: list[str]) -> None:
+        self._record("send_template", name, lang, body_params)
+
+    def send_text(self, text: str) -> None:
+        self._record("send_text", text)
+
+    def send_image_with_buttons(self, image_url: str, caption: str, buttons: list[tuple[str, str]]) -> None:
+        self._record("send_image_with_buttons", image_url, caption, buttons)
+
+    def send_buttons(self, text: str, buttons: list[tuple[str, str]]) -> None:
+        self._record("send_buttons", text, buttons)
