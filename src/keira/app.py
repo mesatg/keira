@@ -1,8 +1,12 @@
 import json
 import logging
+import io
+import os
 import secrets
+import tarfile
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from pathlib import PurePosixPath
 from typing import Callable
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -14,6 +18,52 @@ from keira.publisher import media_path
 from keira.whatsapp import parse_webhook, verify_signature
 
 log = logging.getLogger(__name__)
+
+IMPORT_DIRS = {"arcs", "days"}
+IMPORT_FILES = {"ledger.jsonl", "life_log.jsonl"}
+
+
+def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
+    """Safe relative path of a tar member, or ValueError. Only arcs/, days/ and two ledgers pass."""
+    raw = member.name
+    if not (member.isfile() or member.isdir()):
+        raise ValueError(f"unsupported member type: {raw}")
+    if raw.startswith(("/", "\\")) or "\\" in raw or ":" in raw:
+        raise ValueError(f"unsafe path: {raw}")
+    parts = [p for p in PurePosixPath(raw).parts if p != "."]
+    if not parts or ".." in parts:
+        raise ValueError(f"unsafe path: {raw}")
+    top = parts[0]
+    if top in IMPORT_FILES and len(parts) == 1 and member.isfile():
+        return PurePosixPath(*parts)
+    if top in IMPORT_DIRS:
+        return PurePosixPath(*parts)
+    raise ValueError(f"path not allowed: {raw}")
+
+
+def import_archive(data_dir, payload: bytes) -> int:
+    """Validate every member first, then extract; nothing is written if any member is rejected."""
+    try:
+        tar = tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz")
+    except (tarfile.TarError, OSError, EOFError) as e:
+        raise ValueError("not a .tar.gz archive") from e
+    with tar:
+        members = [(_import_name(m), m) for m in tar.getmembers()]
+        root = os.path.realpath(data_dir)
+        count = 0
+        for rel, member in members:
+            dest = os.path.realpath(os.path.join(root, *rel.parts))
+            if os.path.commonpath([root, dest]) != root:
+                raise ValueError(f"unsafe path: {member.name}")
+            if member.isdir():
+                os.makedirs(dest, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            src = tar.extractfile(member)
+            with open(dest, "wb") as out:
+                out.write(src.read() if src else b"")
+            count += 1
+    return count
 
 
 def create_app(
@@ -111,4 +161,46 @@ def create_app(
         background.add_task(jobs.run_job, job, settings, deps, datetime.now(timezone.utc))
         return {"ok": True, "job": job}
 
+    @app.post("/admin/import", dependencies=[Depends(require_admin)])
+    def admin_import(payload: bytes = Depends(raw_body)) -> dict:
+        try:
+            files = import_archive(settings.data_dir, payload)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        return {"ok": True, "files": files}
+
     return app
+
+
+def build_default_app() -> FastAPI:
+    """The production app: env settings, real gateways, scheduler unless KEIRA_DISABLE_SCHEDULER=1."""
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    from keira.instagram import InstagramGateway
+    from keira.whatsapp import WhatsAppGateway
+
+    settings = Settings()
+    wa = WhatsAppGateway(settings)
+    ig = InstagramGateway(settings)
+    run_day = jobs.make_run_day(settings)
+    run_regen = jobs.regen_in_thread(settings, run_day, wa)
+    scheduler = None
+    if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":
+        scheduler = BackgroundScheduler(timezone="UTC")
+        jobs.schedule_all(
+            scheduler, settings, jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen)
+        )
+    return create_app(settings, wa=wa, run_regen=run_regen, ig=ig, run_day=run_day, scheduler=scheduler)
+
+
+_default_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> FastAPI:
+    """Lazy `keira.app:app` so importing the module (tests) never needs production secrets."""
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = build_default_app()
+        return _default_app
+    raise AttributeError(name)
