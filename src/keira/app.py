@@ -1,13 +1,17 @@
+import json
+import logging
 from datetime import date
 from typing import Callable
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from keira import approval
 from keira.config import Settings
 from keira.publisher import media_path
 from keira.whatsapp import parse_webhook, verify_signature
+
+log = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings, *, wa, run_regen: Callable[[date], None]) -> FastAPI:
@@ -27,19 +31,32 @@ def create_app(settings: Settings, *, wa, run_regen: Callable[[date], None]) -> 
             return PlainTextResponse(challenge)
         raise HTTPException(status_code=403)
 
+    async def raw_body(request: Request) -> bytes:
+        return await request.body()
+
     @app.post("/webhook")
-    async def webhook(request: Request, background: BackgroundTasks) -> dict:
-        raw = await request.body()
-        if not verify_signature(settings.meta_app_secret, raw, request.headers.get("X-Hub-Signature-256")):
+    def webhook(
+        background: BackgroundTasks,
+        raw: bytes = Depends(raw_body),
+        signature: str | None = Header(None, alias="X-Hub-Signature-256"),
+    ) -> dict:
+        if not verify_signature(settings.meta_app_secret, raw, signature):
             raise HTTPException(status_code=403)
         try:
-            payload = await request.json()
-        except ValueError:
+            for regen_day in approval.flush_expired(settings.data_dir):
+                background.add_task(run_regen, regen_day)
+            messages = parse_webhook(json.loads(raw))
+        except Exception:
+            log.exception("webhook preparation failed")
             return {"ok": True}
-        for msg in parse_webhook(payload):
+        for msg in messages:
             if not settings.wa_to or msg.from_number != settings.wa_to:
                 continue
-            regen_day = approval.handle_incoming(settings.data_dir, wa, msg.kind, msg.value)
+            try:
+                regen_day = approval.handle_incoming(settings.data_dir, wa, msg.kind, msg.value)
+            except Exception:
+                log.exception("webhook message handling failed")
+                continue
             if regen_day is not None:
                 background.add_task(run_regen, regen_day)
         return {"ok": True}

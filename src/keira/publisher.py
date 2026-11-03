@@ -1,10 +1,12 @@
 import json
+import logging
 import re
 import secrets
+import threading
 import time as _time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeVar
 
 from keira import store
 from keira.config import IG_QUOTA_STOP_RATIO
@@ -12,8 +14,15 @@ from keira.instagram import InstagramError
 from keira.schedule import FEED_TIME, LA
 from keira.whatsapp import WhatsAppError
 
+log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 TRIES = 3
 RETRY_GAP_S = 10
+MAX_LATE = timedelta(hours=6)
+UNCERTAIN = "uncertain publish, check Instagram"
+BLOCKING_DECISIONS = {"rejected", "regenerate"}
+_PUBLISH_LOCK = threading.Lock()
 _TOKEN_RE = re.compile(r"[0-9a-f]{32}")
 _cache: dict[str, tuple[Path, date, str]] = {}
 
@@ -61,15 +70,15 @@ def _alert(wa, text: str) -> None:
         pass  # the alert is best effort; the error is also kept in status.json
 
 
-def _alert_once_per_day(data_dir: Path, wa, key: str, today: date, text: str) -> None:
+def _alert_once_per_day(data_dir: Path, wa, key: str, day: date, text: str) -> None:
     path = Path(data_dir) / "alerts.json"
     try:
         sent = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except ValueError:
         sent = {}
-    if sent.get(key) == today.isoformat():
+    if sent.get(key) == day.isoformat():
         return
-    sent[key] = today.isoformat()
+    sent[key] = day.isoformat()
     store._atomic_write(path, json.dumps(sent))
     _alert(wa, text)
 
@@ -87,7 +96,8 @@ def _quota_ok(data_dir: Path, ig, wa, today: date) -> bool:
     return True
 
 
-def _with_retries(action: Callable[[], str], sleep: Callable[[float], None]) -> str:
+def _with_retries(action: Callable[[], T], sleep: Callable[[float], None]) -> T:
+    """Retry the harmless create/wait steps only; publishing itself is never retried."""
     for attempt in range(TRIES):
         try:
             return action()
@@ -106,93 +116,170 @@ def _url(base_url: str, token: str) -> str:
     return f"{base_url.rstrip('/')}/media/{token}"
 
 
-def _publish_story(ig, url: str) -> str:
-    container = ig.create_story(url)
-    ig.wait_finished(container)
-    return ig.publish(container)
-
-
-def _publish_carousel(ig, urls: list[str], caption: str) -> str:
-    children = []
-    for url in urls:
-        child = ig.create_image(url, carousel_item=True)
-        ig.wait_finished(child)
-        children.append(child)
-    parent = ig.create_carousel(children, caption)
-    ig.wait_finished(parent)
-    return ig.publish(parent)
-
-
 def _fail(data_dir: Path, wa, d: date, ids: list[str], label: str, error: str) -> None:
     for item_id in ids:
         store.update_item(data_dir, d, item_id, publish_error=error)
     _alert(wa, f"⚠️ {label} ({d.isoformat()}) yayınlanamadı: {error}")
 
 
-def _publish_day(
-    d: date, now_la: datetime, *, data_dir, ig, wa, base_url, publish_posts, sleep
+def _fresh(data_dir: Path, d: date, item_id: str) -> dict:
+    return store.item_status(data_dir, d).get(item_id, {})
+
+
+def _story_gate(entry: dict) -> str:
+    """'skip', 'uncertain' or 'go' from a story's current status entry (decision and publish state)."""
+    if entry.get("status") != "ready" or entry.get("published_id"):
+        return "skip"
+    if entry.get("publish_state") == "publishing" and not entry.get("publish_error"):
+        return "uncertain"
+    if entry.get("publish_error") or entry.get("decision") in BLOCKING_DECISIONS:
+        return "skip"
+    return "go"
+
+
+def _publish_story(data_dir: Path, ig, d: date, item_id: str, url: str, sleep) -> None:
+    def prepare() -> str:
+        container = ig.create_story(url)
+        ig.wait_finished(container)
+        return container
+
+    container = _with_retries(prepare, sleep)
+    store.update_item(data_dir, d, item_id, publish_state="publishing")
+    media_id = ig.publish(container)  # never retried: a repeat could post twice
+    store.update_item(data_dir, d, item_id, published_id=media_id, publish_state=None)
+
+
+def _publish_stories(d, now_la, plan, *, data_dir, ig, wa, base_url, sleep) -> tuple[list[str], bool]:
+    published: list[str] = []
+    stories = sorted((i for i in plan.items if i.kind == "story"), key=lambda i: _item_num(i.id))
+    for item in stories:
+        try:
+            gate = _story_gate(_fresh(data_dir, d, item.id))
+            if gate == "uncertain":
+                _fail(data_dir, wa, d, [item.id], item.id, UNCERTAIN)
+            if gate != "go":
+                continue
+            # No decision yet: QA-passed stories publish at their own time (the deadline rule).
+            due = datetime.combine(d, item.la_time, tzinfo=LA)
+            if now_la < due:
+                continue
+            if now_la - due > MAX_LATE:
+                _fail(data_dir, wa, d, [item.id], item.id, "too late")
+                continue
+            if not _quota_ok(data_dir, ig, wa, now_la.date()):
+                return published, True
+            entry = _fresh(data_dir, d, item.id)  # re-read: a decision may have arrived meanwhile
+            if _story_gate(entry) != "go":
+                continue
+            try:
+                _publish_story(data_dir, ig, d, item.id, _url(base_url, entry["media_token"]), sleep)
+            except Exception as e:  # noqa: BLE001
+                if _fresh(data_dir, d, item.id).get("publish_state") == "publishing":
+                    _fail(data_dir, wa, d, [item.id], item.id, UNCERTAIN)
+                else:
+                    _fail(data_dir, wa, d, [item.id], item.id, str(e) or type(e).__name__)
+                continue
+            published.append(item.id)
+        except Exception as e:  # noqa: BLE001
+            log.exception("story %s of %s failed", item.id, d)
+            _fail(data_dir, wa, d, [item.id], item.id, str(e) or type(e).__name__)
+    return published, False
+
+
+def _carousel_ids(data_dir: Path, d: date, post_ids: list[str]) -> list[str]:
+    """Ready post items that are not rejected or being regenerated, in id order."""
+    status = store.item_status(data_dir, d)
+    return [
+        i for i in post_ids
+        if status.get(i, {}).get("status") == "ready" and status[i].get("decision") not in BLOCKING_DECISIONS
+    ]
+
+
+def _publish_carousel(data_dir: Path, ig, d: date, ids: list[str], urls: list[str], caption: str, sleep) -> None:
+    def prepare() -> str:
+        children = []
+        for url in urls:
+            child = ig.create_image(url, carousel_item=True)
+            ig.wait_finished(child)
+            children.append(child)
+        parent = ig.create_carousel(children, caption)
+        ig.wait_finished(parent)
+        return parent
+
+    parent = _with_retries(prepare, sleep)
+    for i in ids:
+        store.update_item(data_dir, d, i, publish_state="publishing")
+    media_id = ig.publish(parent)  # never retried
+    for i in ids:
+        store.update_item(data_dir, d, i, published_id=media_id, publish_state=None)
+
+
+def _publish_posts(
+    d, now_la, plan, *, data_dir, ig, wa, base_url, publish_posts, sleep
 ) -> tuple[list[str], bool]:
+    posts = sorted((i for i in plan.items if i.kind == "feed"), key=lambda i: _item_num(i.id))
+    post_ids = [i.id for i in posts]
+    status = store.item_status(data_dir, d)
+    ready = [i for i in post_ids if status.get(i, {}).get("status") == "ready"]
+    if not ready or any(status[i].get("published_id") for i in ready):
+        return [], False
+    if any(status[i].get("publish_state") == "publishing" for i in ready):
+        if not any(status[i].get("publish_error") for i in ready):
+            _fail(data_dir, wa, d, ready, "post", UNCERTAIN)
+        return [], False
+    if any(status[i].get("publish_error") for i in ready):
+        return [], False
+    first = status.get("post_1", {})
+    approved = first.get("status") == "ready" and first.get("decision") == "approved"
+    if publish_posts and approved:
+        if now_la < datetime.combine(d, FEED_TIME, tzinfo=LA):
+            return [], False
+        ids = _carousel_ids(data_dir, d, post_ids)
+        if len(ids) < 2:
+            _fail(data_dir, wa, d, ready, "post", "a carousel needs at least 2 photos that are not rejected")
+            return [], False
+        if not _quota_ok(data_dir, ig, wa, now_la.date()):
+            return [], True
+        fresh = store.item_status(data_dir, d)  # re-read after the quota call
+        ids = _carousel_ids(data_dir, d, post_ids)
+        if len(ids) < 2 or fresh.get("post_1", {}).get("decision") != "approved":
+            return [], False
+        caption = next(i.caption for i in posts if i.id == "post_1") or ""
+        urls = [_url(base_url, fresh[i]["media_token"]) for i in ids]
+        try:
+            _publish_carousel(data_dir, ig, d, ids, urls, caption, sleep)
+        except Exception as e:  # noqa: BLE001
+            if any(_fresh(data_dir, d, i).get("publish_state") == "publishing" for i in ids):
+                _fail(data_dir, wa, d, ids, "post", UNCERTAIN)
+            else:
+                _fail(data_dir, wa, d, ids, "post", str(e) or type(e).__name__)
+            return [], False
+        return ["post_1"], False
+    if publish_posts and d < now_la.date() and not first.get("held_reported"):
+        for i in ready:
+            store.update_item(data_dir, d, i, held_reported=True)
+        _alert(wa, f"ℹ️ {d.isoformat()} postu onaylanmadığı için yayınlanmadı.")
+    return [], False
+
+
+def _publish_day(d: date, now_la: datetime, *, data_dir, ig, wa, base_url, publish_posts, sleep):
     """Returns (published item ids, quota_blocked)."""
     plan = store.load_plan(data_dir, d)
     if plan is None:
         return [], False
     ensure_media_tokens(data_dir, d)
-    status = store.item_status(data_dir, d)
-    published: list[str] = []
-    today = now_la.date()
-
-    stories = sorted((i for i in plan.items if i.kind == "story"), key=lambda i: _item_num(i.id))
-    first_story = min((i.la_time for i in stories), default=None)
-    for item in stories:
-        entry = status.get(item.id, {})
-        if entry.get("status") != "ready" or entry.get("published_id") or entry.get("publish_error"):
-            continue
-        decision = entry.get("decision")
-        if decision == "rejected":
-            continue
-        if now_la < datetime.combine(d, item.la_time, tzinfo=LA):
-            continue
-        # No decision: the deadline rule publishes QA-passed stories from the day's first story time.
-        if decision != "approved" and (first_story is None or now_la < datetime.combine(d, first_story, tzinfo=LA)):
-            continue
-        if not _quota_ok(data_dir, ig, wa, today):
-            return published, True
-        try:
-            media_id = _with_retries(lambda: _publish_story(ig, _url(base_url, entry["media_token"])), sleep)
-        except InstagramError as e:
-            _fail(data_dir, wa, d, [item.id], item.id, str(e))
-            continue
-        store.update_item(data_dir, d, item.id, published_id=media_id)
-        published.append(item.id)
-
-    posts = sorted((i for i in plan.items if i.kind == "feed"), key=lambda i: _item_num(i.id))
-    ready_posts = [i for i in posts if status.get(i.id, {}).get("status") == "ready"]
-    first = status.get("post_1", {})
-    if ready_posts and not any(status[i.id].get("published_id") for i in ready_posts):
-        approved = first.get("status") == "ready" and first.get("decision") == "approved"
-        if publish_posts and approved and not first.get("publish_error") \
-                and now_la >= datetime.combine(d, FEED_TIME, tzinfo=LA):
-            ids = [i.id for i in ready_posts]
-            if len(ids) < 2:
-                _fail(data_dir, wa, d, ids, "post", "a carousel needs at least 2 ready photos")
-            elif not _quota_ok(data_dir, ig, wa, today):
-                return published, True
-            else:
-                caption = next(i.caption for i in posts if i.id == "post_1") or ""
-                urls = [_url(base_url, status[i]["media_token"]) for i in ids]
-                try:
-                    media_id = _with_retries(lambda: _publish_carousel(ig, urls, caption), sleep)
-                except InstagramError as e:
-                    _fail(data_dir, wa, d, ids, "post", str(e))
-                else:
-                    for i in ids:
-                        store.update_item(data_dir, d, i, published_id=media_id)
-                    published.append("post_1")
-        elif d < today and not first.get("held_reported") and not first.get("publish_error"):
-            for i in ready_posts:
-                store.update_item(data_dir, d, i.id, held_reported=True)
-            _alert(wa, f"ℹ️ {d.isoformat()} postu onaylanmadığı için yayınlanmadı.")
-    return published, False
+    kw = dict(data_dir=data_dir, ig=ig, wa=wa, base_url=base_url, sleep=sleep)
+    published, blocked = _publish_stories(d, now_la, plan, **kw)
+    if blocked:
+        return published, True
+    try:
+        more, blocked = _publish_posts(d, now_la, plan, publish_posts=publish_posts, **kw)
+    except Exception as e:  # noqa: BLE001
+        log.exception("posts of %s failed", d)
+        feed = [i.id for i in plan.items if i.kind == "feed"]
+        _fail(data_dir, wa, d, feed, "post", str(e) or type(e).__name__)
+        return published, False
+    return published + more, blocked
 
 
 def publish_due(
@@ -204,17 +291,42 @@ def publish_due(
     base_url: str,
     publish_posts: bool = False,
     sleep: Callable[[float], None] = _time.sleep,
+    run_regen: Callable[[date], None] | None = None,
 ) -> list[str]:
-    """Publish everything due at now_utc; safe to run every minute. Returns the item ids published."""
-    data_dir = Path(data_dir)
-    now_la = now_utc.astimezone(LA)
-    published: list[str] = []
-    for d in (now_la.date() - timedelta(days=1), now_la.date()):
-        done, blocked = _publish_day(
-            d, now_la, data_dir=data_dir, ig=ig, wa=wa, base_url=base_url,
-            publish_posts=publish_posts, sleep=sleep,
-        )
-        published += done
-        if blocked:
-            break
-    return published
+    """Publish everything due at now_utc; safe to run every minute. Returns the item ids published.
+
+    Overlapping ticks are refused (non-blocking lock). When run_regen is given, regenerations whose
+    note window expired are triggered here as well.
+    """
+    if not _PUBLISH_LOCK.acquire(blocking=False):
+        return []
+    try:
+        data_dir = Path(data_dir)
+        now_la = now_utc.astimezone(LA)
+        if run_regen is not None:
+            from keira import approval  # local import: approval imports this module
+
+            try:
+                for regen_day in approval.flush_expired(data_dir, now_utc):
+                    run_regen(regen_day)
+            except Exception:  # noqa: BLE001
+                log.exception("expired regeneration flush failed")
+        published: list[str] = []
+        for d in (now_la.date() - timedelta(days=1), now_la.date()):
+            try:
+                done, blocked = _publish_day(
+                    d, now_la, data_dir=data_dir, ig=ig, wa=wa, base_url=base_url,
+                    publish_posts=publish_posts, sleep=sleep,
+                )
+            except Exception as e:  # noqa: BLE001
+                log.exception("publishing day %s failed", d)
+                _alert_once_per_day(
+                    data_dir, wa, f"day:{d.isoformat()}", d, f"⚠️ {d.isoformat()} yayını başarısız: {type(e).__name__}"
+                )
+                continue
+            published += done
+            if blocked:
+                break
+        return published
+    finally:
+        _PUBLISH_LOCK.release()

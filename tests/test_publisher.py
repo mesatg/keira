@@ -60,7 +60,7 @@ def test_rejected_never_publishes(tmp_path):
     make_day(tmp_path)
     approval.apply_decision(tmp_path, D, "story_1", "rejected")
     ig = FakeInstagram()
-    assert tick(at(20, 0), tmp_path, ig, FakeWhatsApp()) == ["story_2"]
+    assert tick(at(14, 0), tmp_path, ig, FakeWhatsApp()) == ["story_2"]
     assert "published_id" not in store.item_status(tmp_path, D)["story_1"]
 
 
@@ -162,7 +162,7 @@ def test_late_story_of_previous_la_day_still_publishes(tmp_path):
     make_day(tmp_path, stories=(time(8), time(20, 55)))
     approval.apply_decision(tmp_path, D, None, "approved")
     ig, wa = FakeInstagram(), FakeWhatsApp()
-    assert tick(at(20, 56) - timedelta(hours=1), tmp_path, ig, wa) == ["story_1"]
+    assert tick(at(13, 0), tmp_path, ig, wa) == ["story_1"]
     nxt = at(0, 10, D + timedelta(days=1))
     assert tick(nxt, tmp_path, ig, wa) == ["story_2"]
 
@@ -170,7 +170,7 @@ def test_late_story_of_previous_la_day_still_publishes(tmp_path):
 def test_unapproved_posts_reported_as_held_once_after_the_day(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
     ig, wa = FakeInstagram(), FakeWhatsApp()
-    tick(at(23, 0), tmp_path, ig, wa, publish_posts=True)
+    tick(at(9, 0), tmp_path, ig, wa, publish_posts=True)
     assert alerts(wa) == []
     nxt = at(0, 10, D + timedelta(days=1))
     tick(nxt, tmp_path, ig, wa, publish_posts=True)
