@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from keira.config import PRICES_USD
 from keira.fal_gateway import GatewayError
+from keira.instagram import InstagramError
 
 
 class FakeGateway:
@@ -50,3 +51,89 @@ class FakeClaude:
         if isinstance(result, Exception):
             raise result
         return result
+
+
+class FakeInstagram:
+    """Test double for InstagramGateway; records calls, never touches the network.
+
+    fail_on: method name -> exception raised by that method.
+    status_sequence: statuses wait_finished walks through (last one repeats); ERROR/EXPIRED raise.
+    """
+
+    def __init__(
+        self,
+        *,
+        fail_on: dict[str, Exception] | None = None,
+        status_sequence: list[str] | None = None,
+        usage: tuple[int, int] = (0, 100),
+    ):
+        self.fail_on = dict(fail_on or {})
+        self.status_sequence = list(status_sequence or ["FINISHED"])
+        self.usage = usage
+        self.calls: list[tuple[str, tuple, dict]] = []
+        self._n = 0
+
+    def _record(self, name: str, *args, **kwargs) -> None:
+        self.calls.append((name, args, kwargs))
+        if name in self.fail_on:
+            raise self.fail_on[name]
+
+    def _next_id(self, prefix: str) -> str:
+        self._n += 1
+        return f"{prefix}{self._n}"
+
+    def create_story(self, image_url: str) -> str:
+        self._record("create_story", image_url)
+        return self._next_id("container")
+
+    def create_image(self, image_url: str, *, carousel_item: bool) -> str:
+        self._record("create_image", image_url, carousel_item=carousel_item)
+        return self._next_id("container")
+
+    def create_carousel(self, children: list[str], caption: str) -> str:
+        self._record("create_carousel", children, caption)
+        return self._next_id("container")
+
+    def wait_finished(self, container_id: str, *, tries: int = 10, delay_s: float = 3.0) -> None:
+        self._record("wait_finished", container_id)
+        status = self.status_sequence.pop(0) if len(self.status_sequence) > 1 else self.status_sequence[0]
+        # Non-terminal statuses (e.g. IN_PROGRESS) are treated as finished in the fake.
+        if status in ("ERROR", "EXPIRED"):
+            raise InstagramError(f"Container {container_id} ended with status {status}")
+
+    def publish(self, container_id: str) -> str:
+        self._record("publish", container_id)
+        return self._next_id("media")
+
+    def publishing_usage(self) -> tuple[int, int]:
+        self._record("publishing_usage")
+        return self.usage
+
+    def refresh_token(self) -> tuple[str, int]:
+        self._record("refresh_token")
+        return "fake-refreshed-token", 5184000
+
+
+class FakeWhatsApp:
+    """Test double for WhatsAppGateway; records sent messages as (method, args) tuples."""
+
+    def __init__(self, fail_on: dict[str, Exception] | None = None):
+        self.fail_on = dict(fail_on or {})
+        self.sent: list[tuple[str, tuple]] = []
+
+    def _record(self, name: str, *args) -> None:
+        self.sent.append((name, args))
+        if name in self.fail_on:
+            raise self.fail_on[name]
+
+    def send_template(self, name: str, lang: str, body_params: list[str]) -> None:
+        self._record("send_template", name, lang, body_params)
+
+    def send_text(self, text: str) -> None:
+        self._record("send_text", text)
+
+    def send_image_with_buttons(self, image_url: str, caption: str, buttons: list[tuple[str, str]]) -> None:
+        self._record("send_image_with_buttons", image_url, caption, buttons)
+
+    def send_buttons(self, text: str, buttons: list[tuple[str, str]]) -> None:
+        self._record("send_buttons", text, buttons)

@@ -1,0 +1,257 @@
+import io
+import json
+import logging
+import os
+import secrets
+import shutil
+import tarfile
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Callable
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, PlainTextResponse
+
+from keira import approval, jobs
+from keira.config import Settings
+from keira.publisher import media_path
+from keira.whatsapp import parse_webhook, verify_signature
+
+log = logging.getLogger(__name__)
+
+IMPORT_DIRS = {"arcs", "days"}
+IMPORT_FILES = {"ledger.jsonl", "life_log.jsonl"}
+MAX_BODY = 300 * 1024 * 1024
+MAX_MEMBER = 50 * 1024 * 1024
+MAX_TOTAL = 500 * 1024 * 1024
+CHUNK = 1024 * 1024
+
+
+def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
+    """Safe relative path of a tar member, or ValueError. Only arcs/, days/ and two ledgers pass."""
+    raw = member.name
+    if not (member.isfile() or member.isdir()):
+        raise ValueError(f"unsupported member type: {raw}")
+    if raw.startswith(("/", "\\")) or "\\" in raw or ":" in raw:
+        raise ValueError(f"unsafe path: {raw}")
+    parts = [p for p in PurePosixPath(raw).parts if p != "."]
+    if not parts or ".." in parts:
+        raise ValueError(f"unsafe path: {raw}")
+    top = parts[0]
+    if top in IMPORT_FILES and len(parts) == 1 and member.isfile():
+        return PurePosixPath(*parts)
+    if top in IMPORT_DIRS and (len(parts) > 1 or member.isdir()):
+        return PurePosixPath(*parts)
+    raise ValueError(f"path not allowed: {raw}")
+
+
+def import_archive(data_dir, payload: bytes) -> int:
+    """Validate every member first, then extract; nothing is written if any member is rejected."""
+    try:
+        tar = tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz")
+    except (tarfile.TarError, OSError, EOFError) as e:
+        raise ValueError("not a .tar.gz archive") from e
+    with tar:
+        members = [(_import_name(m), m) for m in tar.getmembers()]
+        total = 0
+        for rel, member in members:
+            if member.isfile():
+                if member.size > MAX_MEMBER:
+                    raise ValueError(f"member too large: {member.name}")
+                total += member.size
+        if total > MAX_TOTAL:
+            raise ValueError("archive too large when extracted")
+        root = os.path.realpath(data_dir)
+        count = 0
+        for rel, member in members:
+            dest = os.path.realpath(os.path.join(root, *rel.parts))
+            if os.path.commonpath([root, dest]) != root:
+                raise ValueError(f"unsafe path: {member.name}")
+            if member.isdir():
+                os.makedirs(dest, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            src = tar.extractfile(member)
+            tmp = dest + ".tmp"
+            try:
+                with open(tmp, "wb") as out:
+                    if src:
+                        shutil.copyfileobj(src, out, CHUNK)
+                os.replace(tmp, dest)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            count += 1
+    return count
+
+
+def create_app(
+    settings: Settings,
+    *,
+    wa,
+    run_regen: Callable[[date], None],
+    ig=None,
+    run_day: Callable[[date], object] | None = None,
+    scheduler=None,
+) -> FastAPI:
+    """scheduler (a started-in-lifespan APScheduler) is optional; tests leave it out."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if scheduler is not None:
+            scheduler.start()
+        try:
+            yield
+        finally:
+            if scheduler is not None:
+                scheduler.shutdown(wait=False)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.scheduler = scheduler
+    deps = jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen)
+
+    def require_admin(authorization: str | None = Header(None)) -> None:
+        expected = settings.admin_token
+        scheme, _, given = (authorization or "").partition(" ")
+        if (
+            not expected
+            or scheme.lower() != "bearer"
+            or not secrets.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+        ):
+            raise HTTPException(status_code=403)
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True}
+
+    @app.get("/webhook")
+    def verify(
+        mode: str = Query("", alias="hub.mode"),
+        token: str = Query("", alias="hub.verify_token"),
+        challenge: str = Query("", alias="hub.challenge"),
+    ) -> Response:
+        if mode == "subscribe" and settings.wa_verify_token and secrets.compare_digest(token.encode("utf-8"), settings.wa_verify_token.encode("utf-8")):
+            return PlainTextResponse(challenge)
+        raise HTTPException(status_code=403)
+
+    async def raw_body(request: Request) -> bytes:
+        return await request.body()
+
+    @app.post("/webhook")
+    def webhook(
+        background: BackgroundTasks,
+        raw: bytes = Depends(raw_body),
+        signature: str | None = Header(None, alias="X-Hub-Signature-256"),
+    ) -> dict:
+        if not verify_signature(settings.meta_app_secret, raw, signature):
+            raise HTTPException(status_code=403)
+        try:
+            for regen_day in approval.flush_expired(settings.data_dir):
+                background.add_task(run_regen, regen_day)
+        except Exception:
+            log.exception("expired regeneration flush failed")
+        try:
+            messages = parse_webhook(json.loads(raw))
+        except Exception:
+            log.exception("webhook parsing failed")
+            return {"ok": True}
+        for msg in messages:
+            if not settings.wa_to or msg.from_number != settings.wa_to:
+                continue
+            try:
+                regen_day = approval.handle_incoming(
+                    settings.data_dir, wa, msg.kind, msg.value, base_url=settings.public_base_url
+                )
+            except Exception:
+                log.exception("webhook message handling failed")
+                continue
+            if regen_day is not None:
+                background.add_task(run_regen, regen_day)
+        return {"ok": True}
+
+    @app.get("/media/{token}")
+    def media(token: str) -> FileResponse:
+        path = media_path(settings.data_dir, token)
+        if path is None:
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="image/jpeg")
+
+    @app.post("/admin/run/{job}", dependencies=[Depends(require_admin)])
+    def admin_run(job: str, background: BackgroundTasks) -> dict:
+        if job not in jobs.JOB_NAMES:
+            raise HTTPException(status_code=404)
+        needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig}
+        if job in needs and needs[job] is None:
+            raise HTTPException(status_code=503, detail="job not configured")
+        if jobs.is_running(job):
+            raise HTTPException(status_code=409, detail="job already running")
+        background.add_task(jobs.run_job, job, settings, deps, datetime.now(timezone.utc))
+        return {"ok": True, "job": job}
+
+    @app.post("/admin/import", dependencies=[Depends(require_admin)])
+    async def admin_import(request: Request) -> dict:
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > MAX_BODY:
+            raise HTTPException(status_code=413)
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise HTTPException(status_code=413)
+            chunks.append(chunk)
+        try:
+            files = import_archive(settings.data_dir, b"".join(chunks))
+        except (ValueError, OSError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+        return {"ok": True, "files": files}
+
+    return app
+
+
+def build_default_app() -> FastAPI:
+    """The production app: env settings, real gateways, scheduler unless KEIRA_DISABLE_SCHEDULER=1."""
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    from keira.instagram import InstagramGateway
+    from keira.whatsapp import WhatsAppGateway
+
+    settings = Settings()
+    required = {
+        "WA_TOKEN": settings.wa_token,
+        "WA_PHONE_NUMBER_ID": settings.wa_phone_number_id,
+        "WA_TO": settings.wa_to,
+        "IG_USER_ID": settings.ig_user_id,
+    }
+    missing = [name for name, value in required.items() if not value]
+    if not settings.ig_access_token and not (Path(settings.data_dir) / "secrets" / "ig_token.json").exists():
+        missing.append("IG_ACCESS_TOKEN")
+    if missing:
+        log.error("missing required environment variables: %s", ", ".join(missing))
+    wa = WhatsAppGateway(settings)
+    ig = InstagramGateway(settings)
+    run_day = jobs.serialize_days(jobs.make_run_day(settings))
+    run_regen = jobs.regen_in_thread(settings, run_day, wa)
+    scheduler = None
+    if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":
+        scheduler = BackgroundScheduler(timezone="UTC")
+        jobs.schedule_all(
+            scheduler, settings, jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen)
+        )
+    return create_app(settings, wa=wa, run_regen=run_regen, ig=ig, run_day=run_day, scheduler=scheduler)
+
+
+_default_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> FastAPI:
+    """Lazy `keira.app:app` so importing the module (tests) never needs production secrets."""
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = build_default_app()
+        return _default_app
+    raise AttributeError(name)

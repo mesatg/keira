@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -7,6 +8,9 @@ from typing import Literal
 from pydantic import ValidationError
 
 from keira.content import DayPlan, WeeklyArc
+
+
+_STATUS_LOCK = threading.RLock()  # webhook and publish tick share status.json in one process
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -45,8 +49,8 @@ def load_plan(data_dir: Path, d: date) -> DayPlan | None:
     return DayPlan.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-def item_path(data_dir: Path, d: date, item_id: str, stage: Literal["raw", "final"]) -> Path:
-    name = f"{item_id}.raw.png" if stage == "raw" else f"{item_id}.png"
+def item_path(data_dir: Path, d: date, item_id: str, stage: Literal["raw", "final", "jpeg"]) -> Path:
+    name = {"raw": f"{item_id}.raw.png", "final": f"{item_id}.png", "jpeg": f"{item_id}.jpg"}[stage]
     return day_dir(data_dir, d) / "items" / name
 
 
@@ -60,15 +64,42 @@ def item_status(data_dir: Path, d: date) -> dict[str, dict]:
 def mark_item(
     data_dir: Path, d: date, item_id: str, status: Literal["ready", "failed"], note: str = ""
 ) -> None:
-    statuses = item_status(data_dir, d)
-    entry: dict = {"status": status}
-    if note:
-        entry["note"] = note
-    statuses[item_id] = entry
+    with _STATUS_LOCK:
+        statuses = item_status(data_dir, d)
+        entry: dict = {"status": status}
+        if note:
+            entry["note"] = note
+        statuses[item_id] = entry
+        _write_status(data_dir, d, statuses)
+
+
+def _write_status(data_dir: Path, d: date, statuses: dict[str, dict]) -> None:
     _atomic_write(
         day_dir(data_dir, d) / "status.json",
         json.dumps(statuses, ensure_ascii=False, indent=2),
     )
+
+
+def update_item(data_dir: Path, d: date, item_id: str, **fields: object) -> bool:
+    """Merge fields into an existing status entry (None removes a field). False if the item has no entry."""
+    with _STATUS_LOCK:
+        statuses = item_status(data_dir, d)
+        if item_id not in statuses:
+            return False
+        for key, value in fields.items():
+            if value is None:
+                statuses[item_id].pop(key, None)
+            else:
+                statuses[item_id][key] = value
+        _write_status(data_dir, d, statuses)
+        return True
+
+
+def drop_item(data_dir: Path, d: date, item_id: str) -> None:
+    with _STATUS_LOCK:
+        statuses = item_status(data_dir, d)
+        if statuses.pop(item_id, None) is not None:
+            _write_status(data_dir, d, statuses)
 
 
 def _read_life_log(data_dir: Path) -> dict[date, str]:
