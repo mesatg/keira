@@ -58,6 +58,8 @@ Tarih: 2026-10-22 · Durum: Onay bekliyor
 | Reels | Haftada 2 (günlerini haftalık plan seçer) | Video üretimi 2b'ye kadar sabah özetinde fikir olarak gelir |
 
 - **Tarz (kullanıcı geri bildirimi, 24 Ekim):** Rahat ve cozy giyim; poz yok, doğal anlar; başlangıçta çoğunlukla selfie, arada bir arkadaşın çektiği kareler; 20–30 yaş, chill bir dil.
+- **Fotoğraf kalitesi (kullanıcı geri bildirimi, 4 Kasım):** Her kare profesyonel kamera işi gibi durmasın. Yaklaşık yarısı temiz, kalanı gündelik telefon çekimi: hafif bulanık, hareketli, eli titremiş, düşük ışıkta grenli ya da soluk. Planner her kare için `capture` seçer; bulanıklık QA'dan sonra eklenir, yazı net kalır.
+- **Post'larda story'lerden yararlanma (kullanıcı geri bildirimi, 4 Kasım):** Post dump'larındaki fotoğraf ve videolar, iyi etkileşim alan story'lerin yazısız hâli olabilir. Ham (yazısız) görseller her gün `items/*.raw.png` olarak saklanır; story istatistikleri kaybolmadan çekilip bu seçimde kullanılır (bkz. bölüm 6).
 - **Haftalık hikâye çizgisi:** Her pazar o haftanın küçük bir hikâyesi kurulur, günlük story'ler bu hikâyeyi ilerletir.
 - **Hayat günlüğü:** Ne giydiği, nerede olduğu, hikâyenin hangi aşamada kaldığı kaydedilir. Sabit mekânlar (dairesi, dükkân, favori kafesi) hep aynı görünür.
 - **Gerçek dünya bağlamı:** LA'in hava durumu, bayramlar ve özel günler (Halloween, Thanksgiving vb.) içeriğe yansır.
@@ -102,7 +104,7 @@ Saatler sistemde LA saati olarak tutulur, TR karşılıkları hesaplanır. Böyl
 ## 6. İstatistik ve öğrenme
 
 - **Post ve reels:** Erişim, izlenme, beğeni, yorum, kaydetme, paylaşım, profil ziyareti. Paylaşımdan sonraki 1., 3. ve 7. günlerde ölçülür.
-- **Story:** Görüntülenme, ileri ve geri geçiş, çıkış oranı.
+- **Story:** Görüntülenme, ileri ve geri geçiş, çıkış oranı. En iyi story'ler, haftanın photo dump'ı için yazısız hâlleriyle aday olur.
 - **Hesap:** Günlük takipçi sayısı. 100 takipçiden sonra kitle dağılımı.
 - **Pazar raporu (TR 20:00, WhatsApp):** Takipçi değişimi, en iyi ve en zayıf içerik, öğrenimler, bu haftanın planındaki değişiklikler.
 - **Öğrenme döngüsü:** Öğrenimler kaydedilir, Planner sonraki haftaları buna göre planlar.
