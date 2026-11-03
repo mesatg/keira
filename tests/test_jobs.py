@@ -255,3 +255,49 @@ def test_admin_run_executes_job_and_rejects_unknown(tmp_path):
     ok = client.post("/admin/run/produce", headers={"Authorization": "Bearer adm"})
     assert ok.status_code == 200 and len(calls) == 1
     assert client.post("/admin/run/nope", headers={"Authorization": "Bearer adm"}).status_code == 404
+
+
+def test_cron_jobs_have_misfire_grace():
+    scheduler = BackgroundScheduler()
+    deps = jobs.Deps(wa=FakeWhatsApp(), ig=FakeInstagram(), run_day=lambda d: None, run_regen=lambda d: None)
+    jobs.schedule_all(scheduler, Settings(_env_file=None), deps)
+    for j in scheduler.get_jobs():
+        if j.id != "publish":
+            assert j.misfire_grace_time == 3600, j.id
+
+
+def test_publish_tick_defaults_to_no_posts(tmp_path, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(jobs, "publish_due", lambda now, **kw: captured.update(kw) or [])
+    jobs.publish_tick(settings_for(tmp_path), FakeInstagram(), FakeWhatsApp(), utc(2026, 11, 4, 16))
+    assert captured["publish_posts"] is False
+
+
+def test_admin_bearer_with_non_ascii_is_403(tmp_path):
+    client, calls = admin_client(tmp_path)
+    resp = client.post("/admin/run/produce", headers={"Authorization": "Bearer ü".encode("utf-8")})
+    assert resp.status_code == 403 and calls == []
+
+
+def test_admin_run_conflicts_when_job_running(tmp_path):
+    client, calls = admin_client(tmp_path)
+    lock = jobs._LOCKS["produce"]
+    lock.acquire()
+    try:
+        assert client.post("/admin/run/produce", headers={"Authorization": "Bearer adm"}).status_code == 409
+    finally:
+        lock.release()
+    assert calls == []
+
+
+def test_run_job_skips_when_lock_held(tmp_path):
+    seen = []
+    deps = jobs.Deps(wa=FakeWhatsApp(), ig=FakeInstagram(), run_day=seen.append, run_regen=lambda d: None)
+    lock = jobs._LOCKS["produce"]
+    lock.acquire()
+    try:
+        assert jobs.run_job("produce", settings_for(tmp_path), deps, utc(2026, 11, 4, 4)) is False
+    finally:
+        lock.release()
+    assert seen == []
+    assert jobs.run_job("produce", settings_for(tmp_path), deps, utc(2026, 11, 4, 4)) is True

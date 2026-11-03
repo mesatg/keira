@@ -1,12 +1,13 @@
+import io
 import json
 import logging
-import io
 import os
 import secrets
+import shutil
 import tarfile
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -21,6 +22,10 @@ log = logging.getLogger(__name__)
 
 IMPORT_DIRS = {"arcs", "days"}
 IMPORT_FILES = {"ledger.jsonl", "life_log.jsonl"}
+MAX_BODY = 300 * 1024 * 1024
+MAX_MEMBER = 50 * 1024 * 1024
+MAX_TOTAL = 500 * 1024 * 1024
+CHUNK = 1024 * 1024
 
 
 def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
@@ -36,7 +41,7 @@ def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
     top = parts[0]
     if top in IMPORT_FILES and len(parts) == 1 and member.isfile():
         return PurePosixPath(*parts)
-    if top in IMPORT_DIRS:
+    if top in IMPORT_DIRS and (len(parts) > 1 or member.isdir()):
         return PurePosixPath(*parts)
     raise ValueError(f"path not allowed: {raw}")
 
@@ -49,6 +54,14 @@ def import_archive(data_dir, payload: bytes) -> int:
         raise ValueError("not a .tar.gz archive") from e
     with tar:
         members = [(_import_name(m), m) for m in tar.getmembers()]
+        total = 0
+        for rel, member in members:
+            if member.isfile():
+                if member.size > MAX_MEMBER:
+                    raise ValueError(f"member too large: {member.name}")
+                total += member.size
+        if total > MAX_TOTAL:
+            raise ValueError("archive too large when extracted")
         root = os.path.realpath(data_dir)
         count = 0
         for rel, member in members:
@@ -60,8 +73,15 @@ def import_archive(data_dir, payload: bytes) -> int:
                 continue
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             src = tar.extractfile(member)
-            with open(dest, "wb") as out:
-                out.write(src.read() if src else b"")
+            tmp = dest + ".tmp"
+            try:
+                with open(tmp, "wb") as out:
+                    if src:
+                        shutil.copyfileobj(src, out, CHUNK)
+                os.replace(tmp, dest)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
             count += 1
     return count
 
@@ -94,7 +114,11 @@ def create_app(
     def require_admin(authorization: str | None = Header(None)) -> None:
         expected = settings.admin_token
         scheme, _, given = (authorization or "").partition(" ")
-        if not expected or scheme.lower() != "bearer" or not secrets.compare_digest(given, expected):
+        if (
+            not expected
+            or scheme.lower() != "bearer"
+            or not secrets.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+        ):
             raise HTTPException(status_code=403)
 
     @app.get("/health")
@@ -158,14 +182,28 @@ def create_app(
         needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig}
         if job in needs and needs[job] is None:
             raise HTTPException(status_code=503, detail="job not configured")
+        if jobs.is_running(job):
+            raise HTTPException(status_code=409, detail="job already running")
         background.add_task(jobs.run_job, job, settings, deps, datetime.now(timezone.utc))
         return {"ok": True, "job": job}
 
     @app.post("/admin/import", dependencies=[Depends(require_admin)])
-    def admin_import(payload: bytes = Depends(raw_body)) -> dict:
+    async def admin_import(request: Request) -> dict:
         try:
-            files = import_archive(settings.data_dir, payload)
-        except ValueError as e:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > MAX_BODY:
+            raise HTTPException(status_code=413)
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise HTTPException(status_code=413)
+            chunks.append(chunk)
+        try:
+            files = import_archive(settings.data_dir, b"".join(chunks))
+        except (ValueError, OSError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
         return {"ok": True, "files": files}
 
@@ -180,6 +218,17 @@ def build_default_app() -> FastAPI:
     from keira.whatsapp import WhatsAppGateway
 
     settings = Settings()
+    required = {
+        "WA_TOKEN": settings.wa_token,
+        "WA_PHONE_NUMBER_ID": settings.wa_phone_number_id,
+        "WA_TO": settings.wa_to,
+        "IG_USER_ID": settings.ig_user_id,
+    }
+    missing = [name for name, value in required.items() if not value]
+    if not settings.ig_access_token and not (Path(settings.data_dir) / "secrets" / "ig_token.json").exists():
+        missing.append("IG_ACCESS_TOKEN")
+    if missing:
+        log.error("missing required environment variables: %s", ", ".join(missing))
     wa = WhatsAppGateway(settings)
     ig = InstagramGateway(settings)
     run_day = jobs.make_run_day(settings)

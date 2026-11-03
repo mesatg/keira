@@ -19,6 +19,7 @@ from keira.schedule import LA, TR
 log = logging.getLogger(__name__)
 
 TOKEN_ALERT_WINDOW = timedelta(days=7)
+MISFIRE_GRACE_S = 3600
 JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token")
 
 
@@ -220,7 +221,27 @@ def make_run_day(settings: Settings) -> Callable[[date], object]:
 # --- wiring ---------------------------------------------------------------------------------
 
 
-def run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> None:
+_LOCKS = {name: threading.Lock() for name in JOB_NAMES}
+
+
+def is_running(name: str) -> bool:
+    return _LOCKS[name].locked()
+
+
+def run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> bool:
+    """Run one job unless the same job is already running (admin and scheduler share the lock)."""
+    lock = _LOCKS[name]
+    if not lock.acquire(blocking=False):
+        log.warning("job %s skipped: already running", name)
+        return False
+    try:
+        _run_job(name, settings, deps, now_utc)
+    finally:
+        lock.release()
+    return True
+
+
+def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> None:
     if name == "produce":
         produce(settings, now_utc, run_day=deps.run_day, wa=deps.wa)
     elif name == "morning":
@@ -242,8 +263,8 @@ def schedule_all(scheduler: BaseScheduler, settings: Settings, deps: Deps) -> No
 
         return run
 
-    def cron(t, **kw) -> CronTrigger:
-        return CronTrigger(hour=t.hour, minute=t.minute, timezone=TR, **kw)
+    def cron(t) -> CronTrigger:
+        return CronTrigger(hour=t.hour, minute=t.minute, timezone=TR)
 
     triggers = {
         "produce": cron(TR_PRODUCE),
@@ -254,5 +275,6 @@ def schedule_all(scheduler: BaseScheduler, settings: Settings, deps: Deps) -> No
     }
     for name, trigger in triggers.items():
         scheduler.add_job(
-            job(name), trigger, id=name, coalesce=True, max_instances=1, replace_existing=True
+            job(name), trigger, id=name, coalesce=True, max_instances=1, replace_existing=True,
+            misfire_grace_time=60 if name == "publish" else MISFIRE_GRACE_S,
         )

@@ -113,3 +113,65 @@ def test_default_app_builds_from_env_without_scheduler(tmp_path, monkeypatch):
         assert client.get("/health").json() == {"ok": True}
     assert app.state.scheduler is None
     assert app_module.__getattr__("app") is app_module.__getattr__("app")
+
+
+def test_import_rejects_oversized_body_and_header(tmp_path, monkeypatch):
+    import keira.app as app_module
+
+    monkeypatch.setattr(app_module, "MAX_BODY", 100)
+    client = make_client(tmp_path)
+    assert client.post("/admin/import", content=b"x" * 101, headers=AUTH).status_code == 413
+    resp = client.post("/admin/import", content=b"x", headers={**AUTH, "Content-Length": "5000"})
+    assert resp.status_code in (413, 400)  # server may refuse the mismatched length itself
+
+
+def test_import_rejects_big_member_and_total(tmp_path, monkeypatch):
+    import keira.app as app_module
+
+    client = make_client(tmp_path)
+    monkeypatch.setattr(app_module, "MAX_MEMBER", 10)
+    body = make_tar([("arcs/a.json", b"x" * 11, None)])
+    assert client.post("/admin/import", content=body, headers=AUTH).status_code == 400
+    monkeypatch.setattr(app_module, "MAX_MEMBER", 10)
+    monkeypatch.setattr(app_module, "MAX_TOTAL", 15)
+    body = make_tar([("arcs/a.json", b"x" * 8, None), ("arcs/b.json", b"x" * 8, None)])
+    assert client.post("/admin/import", content=body, headers=AUTH).status_code == 400
+    assert not (tmp_path / "arcs").exists()
+
+
+def test_import_file_named_like_top_dir_is_400(tmp_path):
+    client = make_client(tmp_path)
+    for name in ("arcs", "days"):
+        body = make_tar([(name, b"x", None)])
+        assert client.post("/admin/import", content=body, headers=AUTH).status_code == 400
+
+
+def test_import_write_error_is_400_not_500(tmp_path):
+    (tmp_path / "arcs").write_text("i am a file", encoding="utf-8")
+    client = make_client(tmp_path)
+    body = make_tar([("arcs/a.json", b"{}", None)])
+    assert client.post("/admin/import", content=body, headers=AUTH).status_code == 400
+
+
+def test_import_overwrites_ledger_atomically(tmp_path):
+    (tmp_path / "ledger.jsonl").write_bytes(b"old")
+    client = make_client(tmp_path)
+    body = make_tar([("ledger.jsonl", b"new", None)])
+    assert client.post("/admin/import", content=body, headers=AUTH).status_code == 200
+    assert (tmp_path / "ledger.jsonl").read_bytes() == b"new"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_default_app_logs_missing_env_names_only(tmp_path, monkeypatch, caplog):
+    import pytest
+
+    import keira.app as app_module
+
+    for name in ("IG_ACCESS_TOKEN", "IG_USER_ID", "WA_TOKEN", "WA_PHONE_NUMBER_ID", "WA_TO"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("KEIRA_DISABLE_SCHEDULER", "1")
+    monkeypatch.setitem(app_module.Settings.model_config, "env_file", None)
+    with caplog.at_level("ERROR"), pytest.raises(Exception):
+        app_module.build_default_app()
+    assert "WA_TOKEN" in caplog.text and "IG_ACCESS_TOKEN" in caplog.text
