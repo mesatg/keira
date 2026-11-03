@@ -11,7 +11,7 @@ from apscheduler.schedulers.base import BaseScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from keira import store
+from keira import approval, store
 from keira.config import TR_MORNING, TR_PRODUCE, TR_REMINDER, Settings
 from keira.publisher import ensure_media_tokens, publish_due
 from keira.schedule import LA, TR
@@ -55,12 +55,12 @@ def produce_target(now_utc: datetime) -> date:
 
 
 def user_day(now_utc: datetime) -> date:
-    """The day the user-facing messages (TR 10:00, 16:00) are about: today's date in Istanbul.
+    """The day the user-facing messages (TR 10:00, 16:00) are about: today's date in Istanbul (see approval.user_day).
 
     That is the LA day that starts at midnight LA time just after (PDT) or before (PST) the
     message, so it stays correct across both LA DST regimes.
     """
-    return now_utc.astimezone(TR).date()
+    return approval.user_day(now_utc)
 
 
 def _ready_items(data_dir: Path, d: date) -> dict[str, dict]:
@@ -76,15 +76,8 @@ def _count_line(data_dir: Path, d: date) -> str:
     return f"{stories} story" + (f", {posts} post" if posts else "")
 
 
-def _approval_buttons(d: date) -> list[tuple[str, str]]:
-    return [(f"approve_all:{d.isoformat()}", "✅ Hepsini onayla"), (f"review:{d.isoformat()}", "👀 Tek tek bakayım")]
-
-
-def _summary(data_dir: Path, d: date) -> str:
-    path = store.day_dir(data_dir, d) / "summary_tr.md"
-    if path.exists():
-        return path.read_text(encoding="utf-8")
-    return f"{d.isoformat()} için hazır içerik yok."
+_approval_buttons = approval.approval_buttons
+_summary = approval.summary_text
 
 
 # --- jobs -----------------------------------------------------------------------------------
@@ -174,19 +167,64 @@ def refresh_ig_token(settings: Settings, ig, wa, now_utc: datetime) -> None:
             _alert(wa, f"⚠️ Instagram token yenilenemedi ({type(e).__name__}); süresi dolmak üzere olabilir.")
 
 
+_DAY_LOCKS: dict[date, threading.Lock] = {}
+_DAY_LOCKS_GUARD = threading.Lock()
+
+
+def serialize_days(run_day: Callable[[date], object]) -> Callable[[date], object]:
+    """Wrap a day runner so production and regeneration of the same day never run at the same time."""
+
+    def run(d: date):
+        with _DAY_LOCKS_GUARD:
+            lock = _DAY_LOCKS.setdefault(d, threading.Lock())
+        with lock:
+            return run_day(d)
+
+    return run
+
+
+def _after_regen(settings: Settings, wa, d: date) -> None:
+    """Send what the regeneration produced for review; alert about items that ended failed or skipped."""
+    data_dir = settings.data_dir
+    _safe("regen review", lambda: approval.review(data_dir, d, wa, settings.public_base_url, undecided_only=True))
+    plan = store.load_plan(data_dir, d)
+    statuses = store.item_status(data_dir, d)
+    missing = [i.id for i in plan.items if statuses.get(i.id, {}).get("status") != "ready"] if plan else []
+    if missing:
+        _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi tamamlandı ama hazır olmayan öğeler var: {', '.join(missing)}")
+
+
 def regen_in_thread(settings: Settings, run_day: Callable[[date], object], wa) -> Callable[[date], threading.Thread]:
-    """A run_regen that re-runs one day in a background thread (so the caller never blocks)."""
+    """A run_regen that re-runs one day in a background thread (so the caller never blocks).
+
+    One worker per day: a request that arrives while that day runs is coalesced into a single extra run.
+    """
+    state_lock = threading.Lock()
+    workers: dict[date, tuple[threading.Thread, list[bool]]] = {}
 
     def run(d: date) -> threading.Thread:
-        def work() -> None:
-            try:
-                run_day(d)
-                ensure_media_tokens(settings.data_dir, d)
-            except Exception as e:  # noqa: BLE001
-                log.exception("regeneration failed for %s", d)
-                _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi başarısız: {type(e).__name__}")
+        def work(again: list[bool]) -> None:
+            while True:
+                try:
+                    run_day(d)
+                    ensure_media_tokens(settings.data_dir, d)
+                    _after_regen(settings, wa, d)
+                except Exception as e:  # noqa: BLE001
+                    log.exception("regeneration failed for %s", d)
+                    _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi başarısız: {type(e).__name__}")
+                with state_lock:
+                    if not again[0]:
+                        del workers[d]
+                        return
+                    again[0] = False
 
-        thread = threading.Thread(target=work, name=f"regen-{d.isoformat()}", daemon=True)
+        with state_lock:
+            if d in workers:
+                workers[d][1][0] = True
+                return workers[d][0]
+            again = [False]
+            thread = threading.Thread(target=work, args=(again,), name=f"regen-{d.isoformat()}", daemon=True)
+            workers[d] = (thread, again)
         thread.start()
         return thread
 

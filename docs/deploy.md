@@ -41,6 +41,8 @@ Servis, Variables bölümüne ekle (değerleri `.env` dosyandan kopyala; hiçbir
 
 Railway `PORT` değişkenini kendisi verir; ekleme.
 
+**Zorunlu:** `WA_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_TO`, `IG_USER_ID` ve `IG_ACCESS_TOKEN` (volume'da yenilenmiş token dosyası varsa o yeter). Bunlardan biri eksikse uygulama açılışta hata verip çöker ve Railway'in yeniden başlatma politikası yüzünden sürekli yeniden başlar (restart döngüsü); loglarda "missing required environment variables" satırını ara. `FAL_KEY`, `ANTHROPIC_API_KEY`, `PUBLIC_BASE_URL`, `META_APP_SECRET`, `WA_VERIFY_TOKEN` de üretim, medya, webhook doğrulaması ve imza kontrolü için gereklidir.
+
 ## 4. Mevcut veriyi bir kez aktar
 
 Yerel `data/` klasöründeki planlar, haftalık hikâye yayları, defter ve yaşam günlüğü tek seferde taşınır. Sadece `arcs/`, `days/`, `ledger.jsonl`, `life_log.jsonl` kabul edilir; başka her şey (mutlak yol, `..`, symlink) reddedilir.

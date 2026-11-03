@@ -127,4 +127,5 @@ def test_regen_with_no_note_word(tmp_path):
 def test_text_without_pending_does_nothing(tmp_path):
     client, wa, regen = make_client(tmp_path)
     assert post(client, payload("merhaba", kind="text")).status_code == 200
-    assert wa.sent == [] and regen == []
+    assert regen == []
+    assert [s[0] for s in wa.sent] == ["send_text"]  # no ready items: only the (empty) summary is resent

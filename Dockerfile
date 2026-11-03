@@ -17,4 +17,4 @@ COPY models ./models
 COPY assets ./assets
 
 ENV PATH="/app/.venv/bin:$PATH"
-CMD uvicorn keira.app:app --host 0.0.0.0 --port ${PORT:-8000}
+CMD ["sh", "-c", "exec uvicorn keira.app:app --host 0.0.0.0 --port ${PORT:-8000}"]

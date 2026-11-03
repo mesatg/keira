@@ -20,15 +20,33 @@ def _cover(raw: Path, size: tuple[int, int]) -> Image.Image:
         return ImageOps.fit(img.convert("RGB"), size, Image.Resampling.LANCZOS, centering=(0.5, 0.5))
 
 
-def _save_png(img: Image.Image, out: Path) -> Path:
+JPEG_QUALITY = 92
+
+
+def _save_atomic(img: Image.Image, out: Path, fmt: str, **options) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".part")
     try:
-        img.save(tmp, format="PNG")
+        img.save(tmp, format=fmt, **options)
         tmp.replace(out)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _save_png(img: Image.Image, out: Path, *, jpeg: bool = False) -> Path:
+    _save_atomic(img, out, "PNG")
+    if jpeg:  # Instagram's image_url accepts JPEG only
+        _save_atomic(img.convert("RGB"), out.with_suffix(".jpg"), "JPEG", quality=JPEG_QUALITY)
     return out
+
+
+def ensure_jpeg(png: Path) -> Path:
+    """The JPEG twin of a final PNG, created from it when missing (days composed before JPEGs existed)."""
+    jpg = png.with_suffix(".jpg")
+    if not jpg.exists():
+        with Image.open(png) as img:
+            _save_atomic(img.convert("RGB"), jpg, "JPEG", quality=JPEG_QUALITY)
+    return jpg
 
 
 def renderable(text: str) -> str:
@@ -65,11 +83,11 @@ def to_story(raw: Path, out: Path, overlay_text: str | None, position: str = "bo
     img = _cover(raw, STORY_SIZE)
     if overlay_text:
         _draw_overlay(img, overlay_text, position)
-    return _save_png(img, out)
+    return _save_png(img, out, jpeg=True)
 
 
 def to_feed(raw: Path, out: Path) -> Path:
-    return _save_png(_cover(raw, FEED_SIZE), out)
+    return _save_png(_cover(raw, FEED_SIZE), out, jpeg=True)
 
 
 def mirror(path: Path) -> Path:

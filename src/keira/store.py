@@ -49,8 +49,8 @@ def load_plan(data_dir: Path, d: date) -> DayPlan | None:
     return DayPlan.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-def item_path(data_dir: Path, d: date, item_id: str, stage: Literal["raw", "final"]) -> Path:
-    name = f"{item_id}.raw.png" if stage == "raw" else f"{item_id}.png"
+def item_path(data_dir: Path, d: date, item_id: str, stage: Literal["raw", "final", "jpeg"]) -> Path:
+    name = {"raw": f"{item_id}.raw.png", "final": f"{item_id}.png", "jpeg": f"{item_id}.jpg"}[stage]
     return day_dir(data_dir, d) / "items" / name
 
 

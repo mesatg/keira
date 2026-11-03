@@ -12,14 +12,14 @@ def make_client(tmp_path):
     return TestClient(create_app(settings, wa=FakeWhatsApp(), run_regen=lambda d: None))
 
 
-def test_media_serves_final_png(tmp_path):
+def test_media_serves_final_jpeg(tmp_path):
     make_day(tmp_path)
     publisher.ensure_media_tokens(tmp_path, D)
     token = store.item_status(tmp_path, D)["story_1"]["media_token"]
     resp = make_client(tmp_path).get(f"/media/{token}")
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "image/png"
-    assert resp.content == store.item_path(tmp_path, D, "story_1", "final").read_bytes()
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert resp.content == store.item_path(tmp_path, D, "story_1", "jpeg").read_bytes()
 
 
 def test_media_unknown_token_404(tmp_path):

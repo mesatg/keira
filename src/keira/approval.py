@@ -8,7 +8,7 @@ from typing import Literal
 
 from keira import store
 from keira.publisher import UNCERTAIN, ensure_media_tokens
-from keira.schedule import to_tr
+from keira.schedule import TR, to_tr
 from keira.whatsapp import WhatsAppError
 
 log = logging.getLogger(__name__)
@@ -19,6 +19,12 @@ NOTHING_CHANGED = "Değişiklik yok"
 Decision = Literal["approved", "rejected", "regenerate"]
 PENDING_TTL = timedelta(minutes=30)
 NO_NOTE_WORDS = {"yok", "tamam", "-"}
+KNOWN_ACTIONS = {"approve", "approve_all", "reject", "regen", "review"}
+
+
+def user_day(now_utc: datetime) -> date:
+    """The day the user-facing messages are about: today's date in Istanbul."""
+    return now_utc.astimezone(TR).date()
 
 
 def _ready_ids(data_dir: Path, d: date) -> list[str]:
@@ -44,6 +50,7 @@ def _regenerate(data_dir: Path, d: date, item_id: str, note: str) -> None:
         src = store.item_path(data_dir, d, item_id, stage)
         if src.exists():
             os.replace(src, old / f"{stamp}.{src.name}")
+    store.item_path(data_dir, d, item_id, "jpeg").unlink(missing_ok=True)
     store.drop_item(data_dir, d, item_id)
     if note:
         _append_note_to_plan(data_dir, d, item_id, note)
@@ -175,15 +182,38 @@ def flush_expired(data_dir: Path, now: datetime | None = None) -> list[date]:
     return dates
 
 
-def review(data_dir: Path, d: date, wa, base_url: str) -> int:
-    """Send each ready item to WhatsApp with approve / reject / regenerate buttons."""
+def approval_buttons(d: date) -> list[tuple[str, str]]:
+    return [(f"approve_all:{d.isoformat()}", "✅ Hepsini onayla"), (f"review:{d.isoformat()}", "👀 Tek tek bakayım")]
+
+
+def summary_text(data_dir: Path, d: date) -> str:
+    path = store.day_dir(data_dir, d) / "summary_tr.md"
+    if path.exists():
+        return path.read_text(encoding="utf-8")
+    return f"{d.isoformat()} için hazır içerik yok."
+
+
+def resend_summary(data_dir: Path, wa, d: date) -> None:
+    """Free-form messages only work inside the 24h window a user message opens: answer with today's summary."""
+    _reply(wa, summary_text(data_dir, d))
+    if _ready_ids(data_dir, d):
+        try:
+            wa.send_buttons("Onay", approval_buttons(d))
+        except WhatsAppError as e:
+            log.warning("WhatsApp reply failed: %s", e)
+
+
+def review(data_dir: Path, d: date, wa, base_url: str, *, undecided_only: bool = False) -> int:
+    """Send each ready, unpublished item to WhatsApp with approve / reject / regenerate buttons."""
     data_dir = Path(data_dir)
     ensure_media_tokens(data_dir, d)
     plan = store.load_plan(data_dir, d)
     by_id = {i.id: i for i in plan.items} if plan else {}
     sent = 0
     for item_id, entry in store.item_status(data_dir, d).items():
-        if entry.get("status") != "ready":
+        if entry.get("status") != "ready" or entry.get("published_id"):
+            continue
+        if undecided_only and entry.get("decision"):
             continue
         item = by_id.get(item_id)
         when = f"{to_tr(d, item.la_time):%H:%M} TR" if item else ""
@@ -216,7 +246,7 @@ def _refusal_text(data_dir: Path, d: date, refused: list[str]) -> str:
 
 
 def handle_incoming(
-    data_dir: Path, wa, kind: str, value: str, now: datetime | None = None
+    data_dir: Path, wa, kind: str, value: str, now: datetime | None = None, base_url: str = ""
 ) -> date | None:
     """Apply one incoming button/text and reply in Turkish; returns the date to regenerate, if any.
 
@@ -225,8 +255,11 @@ def handle_incoming(
     data_dir = Path(data_dir)
     if kind == "button":
         action, _, rest = value.partition(":")
+        if action not in KNOWN_ACTIONS:
+            resend_summary(data_dir, wa, user_day(now or datetime.now(timezone.utc)))
+            return None
         try:
-            if action == "approve_all":
+            if action in ("approve_all", "review"):
                 d, item_id = date.fromisoformat(rest), None
             else:
                 day, _, item_id = rest.partition(":")
@@ -240,6 +273,8 @@ def handle_incoming(
                 _reply(wa, "❌ Reddedildi" if decision == "rejected" else "✅ Onaylandı")
             else:
                 _reply(wa, _refusal_text(data_dir, d, refused))
+        elif action == "review":
+            review(data_dir, d, wa, base_url)
         elif action == "regen" and item_id:
             entry = store.item_status(data_dir, d).get(item_id)
             if entry is None:
@@ -255,6 +290,7 @@ def handle_incoming(
     with _PENDING_LOCK:
         live = _live_pending(data_dir, now or datetime.now(timezone.utc))
         if not live:
+            resend_summary(data_dir, wa, user_day(now or datetime.now(timezone.utc)))
             return None
         _, d, item_id, key = live[-1]
         pending = _read_pending(data_dir)

@@ -131,7 +131,7 @@ def create_app(
         token: str = Query("", alias="hub.verify_token"),
         challenge: str = Query("", alias="hub.challenge"),
     ) -> Response:
-        if mode == "subscribe" and settings.wa_verify_token and token == settings.wa_verify_token:
+        if mode == "subscribe" and settings.wa_verify_token and secrets.compare_digest(token.encode("utf-8"), settings.wa_verify_token.encode("utf-8")):
             return PlainTextResponse(challenge)
         raise HTTPException(status_code=403)
 
@@ -160,7 +160,9 @@ def create_app(
             if not settings.wa_to or msg.from_number != settings.wa_to:
                 continue
             try:
-                regen_day = approval.handle_incoming(settings.data_dir, wa, msg.kind, msg.value)
+                regen_day = approval.handle_incoming(
+                    settings.data_dir, wa, msg.kind, msg.value, base_url=settings.public_base_url
+                )
             except Exception:
                 log.exception("webhook message handling failed")
                 continue
@@ -173,7 +175,7 @@ def create_app(
         path = media_path(settings.data_dir, token)
         if path is None:
             raise HTTPException(status_code=404)
-        return FileResponse(path, media_type="image/png")
+        return FileResponse(path, media_type="image/jpeg")
 
     @app.post("/admin/run/{job}", dependencies=[Depends(require_admin)])
     def admin_run(job: str, background: BackgroundTasks) -> dict:
@@ -231,7 +233,7 @@ def build_default_app() -> FastAPI:
         log.error("missing required environment variables: %s", ", ".join(missing))
     wa = WhatsAppGateway(settings)
     ig = InstagramGateway(settings)
-    run_day = jobs.make_run_day(settings)
+    run_day = jobs.serialize_days(jobs.make_run_day(settings))
     run_regen = jobs.regen_in_thread(settings, run_day, wa)
     scheduler = None
     if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":

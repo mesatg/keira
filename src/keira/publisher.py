@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 from keira import store
+from keira.compose import ensure_jpeg
 from keira.config import IG_QUOTA_STOP_RATIO
 from keira.instagram import InstagramError
 from keira.schedule import FEED_TIME, LA
@@ -38,14 +39,24 @@ def _token_matches(data_dir: Path, token: str, d: date, item_id: str) -> bool:
     return store.item_status(data_dir, d).get(item_id, {}).get("media_token") == token
 
 
+def _jpeg_of(png: Path) -> Path | None:
+    if not png.exists():
+        return None
+    try:
+        return ensure_jpeg(png)
+    except (OSError, ValueError):
+        log.warning("could not make a JPEG for %s", png.name)
+        return None
+
+
 def media_path(data_dir: Path, token: str) -> Path | None:
-    """Final PNG for a media token, or None. Only 32 lowercase hex chars are ever looked up."""
+    """Final JPEG (made from the final PNG when missing) for a media token, or None. Only 32 lowercase hex chars are ever looked up."""
     if not _TOKEN_RE.fullmatch(token):
         return None
     data_dir = Path(data_dir)
     hit = _cache.get(token)
     if hit and hit[0].is_relative_to(data_dir) and _token_matches(data_dir, token, hit[1], hit[2]):
-        return hit[0] if hit[0].exists() else None
+        return _jpeg_of(hit[0])
     _cache.pop(token, None)
     for status_file in sorted((data_dir / "days").glob("*/status.json")):
         try:
@@ -56,7 +67,7 @@ def media_path(data_dir: Path, token: str) -> Path | None:
             if entry.get("media_token") == token and entry.get("status") == "ready":
                 path = store.item_path(data_dir, d, item_id, "final")
                 _cache[token] = (path, d, item_id)
-                return path if path.exists() else None
+                return _jpeg_of(path)
     return None
 
 
@@ -86,7 +97,9 @@ def _alert_once_per_day(data_dir: Path, wa, key: str, day: date, text: str) -> N
 def _quota_ok(data_dir: Path, ig, wa, today: date) -> bool:
     try:
         usage, total = ig.publishing_usage()
-    except InstagramError:
+    except InstagramError as e:
+        log.warning("instagram quota check failed: %s", e)
+        _alert_once_per_day(data_dir, wa, "quota_check", today, f"Instagram kota kontrolü başarısız: {e}")
         return False  # cannot tell: try again next tick
     if total and usage >= IG_QUOTA_STOP_RATIO * total:
         _alert_once_per_day(
@@ -147,7 +160,8 @@ def _publish_story(data_dir: Path, ig, d: date, item_id: str, url: str, sleep) -
     container = _with_retries(prepare, sleep)
     if _story_gate(_fresh(data_dir, d, item_id)) != "go":
         return False
-    store.update_item(data_dir, d, item_id, publish_state="publishing")
+    if not store.update_item(data_dir, d, item_id, publish_state="publishing"):
+        return False  # the item vanished (regenerated): publish nothing
     media_id = ig.publish(container)  # never retried: a repeat could post twice
     store.update_item(data_dir, d, item_id, published_id=media_id, publish_state=None)
     return True
@@ -216,8 +230,11 @@ def _publish_carousel(
     parent = _with_retries(prepare, sleep)
     if _carousel_ids(data_dir, d, post_ids) != ids or _fresh(data_dir, d, "post_1").get("decision") != "approved":
         return False  # a decision arrived meanwhile: abandon, leave everything unpublished
-    for i in ids:
-        store.update_item(data_dir, d, i, publish_state="publishing")
+    marked = [i for i in ids if store.update_item(data_dir, d, i, publish_state="publishing")]
+    if len(marked) != len(ids):
+        for i in marked:
+            store.update_item(data_dir, d, i, publish_state=None)
+        return False  # an item vanished (regenerated): publish nothing
     media_id = ig.publish(parent)  # never retried
     for i in ids:
         store.update_item(data_dir, d, i, published_id=media_id, publish_state=None)
