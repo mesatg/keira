@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Literal
 
 from keira import store
-from keira.publisher import ensure_media_tokens
+from keira.publisher import UNCERTAIN, ensure_media_tokens
 from keira.schedule import to_tr
 from keira.whatsapp import WhatsAppError
 
 log = logging.getLogger(__name__)
 ALREADY_PUBLISHED = "Zaten paylaşıldı"
+UNCERTAIN_MSG = "Paylaşım durumu belirsiz, Instagram'dan kontrol et"
+NOTHING_CHANGED = "Değişiklik yok"
 
 Decision = Literal["approved", "rejected", "regenerate"]
 PENDING_TTL = timedelta(minutes=30)
@@ -47,10 +49,19 @@ def _regenerate(data_dir: Path, d: date, item_id: str, note: str) -> None:
         _append_note_to_plan(data_dir, d, item_id, note)
 
 
+def _refusal(entry: dict) -> str | None:
+    """Reply text when an item can no longer be changed (published, or publishing state unknown)."""
+    if entry.get("published_id"):
+        return ALREADY_PUBLISHED
+    if entry.get("publish_state") == "publishing" or entry.get("publish_error") == UNCERTAIN:
+        return UNCERTAIN_MSG
+    return None
+
+
 def apply_decision(
     data_dir: Path, d: date, item_id: str | None, decision: Decision, note: str = ""
 ) -> tuple[list[str], list[str]]:
-    """Returns (applied ids, ids refused because already published). item_id=None = every ready item.
+    """Returns (applied ids, ids refused because published or in an uncertain publish). item_id=None = every ready item.
 
     A published item is never touched. Nothing overrides a pending regenerate, and
     approve-all never overrides an explicit reject.
@@ -64,7 +75,7 @@ def apply_decision(
         entry = statuses.get(iid)
         if entry is None:
             continue
-        if entry.get("published_id"):
+        if _refusal(entry):
             refused.append(iid)
             continue
         current = entry.get("decision")
@@ -149,10 +160,15 @@ def flush_expired(data_dir: Path, now: datetime | None = None) -> list[date]:
         live = {p[3] for p in _live_pending(data_dir, now)}
         for key in [k for k in pending if k not in live]:
             parts = _split_key(key)
-            del pending[key]
             if parts is None:
+                del pending[key]
                 continue
-            applied, _ = apply_decision(data_dir, parts[0], parts[1], "regenerate")
+            try:
+                applied, _ = apply_decision(data_dir, parts[0], parts[1], "regenerate")
+            except Exception:  # noqa: BLE001
+                log.exception("expired regeneration of %s failed; will retry", key)
+                continue  # key stays pending for a later flush
+            del pending[key]
             if applied and parts[0] not in dates:
                 dates.append(parts[0])
         _write_pending(data_dir, pending)
@@ -193,6 +209,12 @@ def _reply(wa, text: str) -> None:
         log.warning("WhatsApp reply failed: %s", e)
 
 
+def _refusal_text(data_dir: Path, d: date, refused: list[str]) -> str:
+    if not refused:
+        return NOTHING_CHANGED
+    return _refusal(store.item_status(data_dir, d).get(refused[0], {})) or NOTHING_CHANGED
+
+
 def handle_incoming(
     data_dir: Path, wa, kind: str, value: str, now: datetime | None = None
 ) -> date | None:
@@ -214,19 +236,20 @@ def handle_incoming(
         if action in ("approve", "approve_all", "reject"):
             decision: Decision = "rejected" if action == "reject" else "approved"
             applied, refused = apply_decision(data_dir, d, item_id, decision)
-            if refused and not applied:
-                _reply(wa, ALREADY_PUBLISHED)
-            else:
+            if applied:
                 _reply(wa, "❌ Reddedildi" if decision == "rejected" else "✅ Onaylandı")
+            else:
+                _reply(wa, _refusal_text(data_dir, d, refused))
         elif action == "regen" and item_id:
             entry = store.item_status(data_dir, d).get(item_id)
             if entry is None:
                 return None
-            if entry.get("published_id"):
-                _reply(wa, ALREADY_PUBLISHED)
+            reason = _refusal(entry)
+            if reason:
+                _reply(wa, reason)
                 return None
+            set_pending(data_dir, d, item_id, now)  # first, so a crash cannot strand the decision
             store.update_item(data_dir, d, item_id, decision="regenerate")
-            set_pending(data_dir, d, item_id, now)
             _reply(wa, "🔄 Yeniden üretiliyor… Not eklemek için şimdi yazın, yoksa 'yok' yazın.")
         return None
     with _PENDING_LOCK:
@@ -240,8 +263,7 @@ def handle_incoming(
     text = value.strip()
     applied, refused = apply_decision(data_dir, d, item_id, "regenerate", "" if text.lower() in NO_NOTE_WORDS else text)
     if not applied:
-        if refused:
-            _reply(wa, ALREADY_PUBLISHED)
+        _reply(wa, _refusal_text(data_dir, d, refused))
         return None
     _reply(wa, "🔄 Yeniden üretiliyor…")
     return d

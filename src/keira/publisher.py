@@ -137,16 +137,20 @@ def _story_gate(entry: dict) -> str:
     return "go"
 
 
-def _publish_story(data_dir: Path, ig, d: date, item_id: str, url: str, sleep) -> None:
+def _publish_story(data_dir: Path, ig, d: date, item_id: str, url: str, sleep) -> bool:
+    """False when a decision arrived while the container was being prepared (nothing is published)."""
     def prepare() -> str:
         container = ig.create_story(url)
         ig.wait_finished(container)
         return container
 
     container = _with_retries(prepare, sleep)
+    if _story_gate(_fresh(data_dir, d, item_id)) != "go":
+        return False
     store.update_item(data_dir, d, item_id, publish_state="publishing")
     media_id = ig.publish(container)  # never retried: a repeat could post twice
     store.update_item(data_dir, d, item_id, published_id=media_id, publish_state=None)
+    return True
 
 
 def _publish_stories(d, now_la, plan, *, data_dir, ig, wa, base_url, sleep) -> tuple[list[str], bool]:
@@ -172,7 +176,8 @@ def _publish_stories(d, now_la, plan, *, data_dir, ig, wa, base_url, sleep) -> t
             if _story_gate(entry) != "go":
                 continue
             try:
-                _publish_story(data_dir, ig, d, item.id, _url(base_url, entry["media_token"]), sleep)
+                if not _publish_story(data_dir, ig, d, item.id, _url(base_url, entry["media_token"]), sleep):
+                    continue
             except Exception as e:  # noqa: BLE001
                 if _fresh(data_dir, d, item.id).get("publish_state") == "publishing":
                     _fail(data_dir, wa, d, [item.id], item.id, UNCERTAIN)
@@ -195,7 +200,9 @@ def _carousel_ids(data_dir: Path, d: date, post_ids: list[str]) -> list[str]:
     ]
 
 
-def _publish_carousel(data_dir: Path, ig, d: date, ids: list[str], urls: list[str], caption: str, sleep) -> None:
+def _publish_carousel(
+    data_dir: Path, ig, d: date, post_ids: list[str], ids: list[str], urls: list[str], caption: str, sleep
+) -> bool:
     def prepare() -> str:
         children = []
         for url in urls:
@@ -207,11 +214,14 @@ def _publish_carousel(data_dir: Path, ig, d: date, ids: list[str], urls: list[st
         return parent
 
     parent = _with_retries(prepare, sleep)
+    if _carousel_ids(data_dir, d, post_ids) != ids or _fresh(data_dir, d, "post_1").get("decision") != "approved":
+        return False  # a decision arrived meanwhile: abandon, leave everything unpublished
     for i in ids:
         store.update_item(data_dir, d, i, publish_state="publishing")
     media_id = ig.publish(parent)  # never retried
     for i in ids:
         store.update_item(data_dir, d, i, published_id=media_id, publish_state=None)
+    return True
 
 
 def _publish_posts(
@@ -247,7 +257,8 @@ def _publish_posts(
         caption = next(i.caption for i in posts if i.id == "post_1") or ""
         urls = [_url(base_url, fresh[i]["media_token"]) for i in ids]
         try:
-            _publish_carousel(data_dir, ig, d, ids, urls, caption, sleep)
+            if not _publish_carousel(data_dir, ig, d, post_ids, ids, urls, caption, sleep):
+                return [], False
         except Exception as e:  # noqa: BLE001
             if any(_fresh(data_dir, d, i).get("publish_state") == "publishing" for i in ids):
                 _fail(data_dir, wa, d, ids, "post", UNCERTAIN)
@@ -300,6 +311,8 @@ def publish_due(
     """
     if not _PUBLISH_LOCK.acquire(blocking=False):
         return []
+    regen_days: list[date] = []
+    published: list[str] = []
     try:
         data_dir = Path(data_dir)
         now_la = now_utc.astimezone(LA)
@@ -307,11 +320,9 @@ def publish_due(
             from keira import approval  # local import: approval imports this module
 
             try:
-                for regen_day in approval.flush_expired(data_dir, now_utc):
-                    run_regen(regen_day)
+                regen_days = approval.flush_expired(data_dir, now_utc)
             except Exception:  # noqa: BLE001
                 log.exception("expired regeneration flush failed")
-        published: list[str] = []
         for d in (now_la.date() - timedelta(days=1), now_la.date()):
             try:
                 done, blocked = _publish_day(
@@ -320,13 +331,22 @@ def publish_due(
                 )
             except Exception as e:  # noqa: BLE001
                 log.exception("publishing day %s failed", d)
-                _alert_once_per_day(
-                    data_dir, wa, f"day:{d.isoformat()}", d, f"⚠️ {d.isoformat()} yayını başarısız: {type(e).__name__}"
-                )
+                try:
+                    _alert_once_per_day(
+                        data_dir, wa, f"day:{d.isoformat()}", d,
+                        f"⚠️ {d.isoformat()} yayını başarısız: {type(e).__name__}",
+                    )
+                except Exception:  # noqa: BLE001
+                    log.exception("day-failure alert failed")
                 continue
             published += done
             if blocked:
                 break
-        return published
     finally:
         _PUBLISH_LOCK.release()
+    for regen_day in regen_days:  # outside the lock: run_regen may take long
+        try:
+            run_regen(regen_day)
+        except Exception:  # noqa: BLE001
+            log.exception("run_regen failed for %s", regen_day)
+    return published

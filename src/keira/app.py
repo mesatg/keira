@@ -45,9 +45,12 @@ def create_app(settings: Settings, *, wa, run_regen: Callable[[date], None]) -> 
         try:
             for regen_day in approval.flush_expired(settings.data_dir):
                 background.add_task(run_regen, regen_day)
+        except Exception:
+            log.exception("expired regeneration flush failed")
+        try:
             messages = parse_webhook(json.loads(raw))
         except Exception:
-            log.exception("webhook preparation failed")
+            log.exception("webhook parsing failed")
             return {"ok": True}
         for msg in messages:
             if not settings.wa_to or msg.from_number != settings.wa_to:
