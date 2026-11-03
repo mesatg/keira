@@ -64,9 +64,9 @@ class DayReport:
 
 def _compose(item: PlannedItem, raw: Path, final: Path) -> None:
     if item.kind == "story":
-        to_story(raw, final, item.overlay_text, item.overlay_position)
+        to_story(raw, final, item.overlay_text, item.overlay_position, item.scene.capture)
     else:
-        to_feed(raw, final)
+        to_feed(raw, final, item.scene.capture)
 
 
 def _produce(item, d, today, *, fal, claude, settings, character, lora, guard) -> tuple[str, str]:

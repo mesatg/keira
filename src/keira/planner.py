@@ -27,7 +27,7 @@ PERSONA
 
 FIXED LOOK (never changes; the renderer adds these automatically)
 {traits}
-Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible. The beauty mark is on her left cheek, just below the outer corner of her left eye.
+Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible, capture. The beauty mark is on her left cheek, just below the outer corner of her left eye.
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
@@ -47,6 +47,7 @@ STYLE
 - Some stories are POV with keira_visible=false: no face, first-person view such as her hands on the steering wheel at a red light, an iced matcha on the car console, a bowl of ramen, her skincare lined up on the bathroom counter, gym shoes and a water bottle, the view from a hike. For these, put what the camera sees in framing and setting, and any clothing that matters (for example "her hands in an oversized cream knit sleeve") in outfit.
 - Makeup: everyday is natural and minimal (makeup field "natural minimal makeup"); evenings out can be a little more done; on special days the makeup follows the theme (for a goth Halloween: sharp black winged eyeliner, smoky eyes, deep plum lips).
 - Keep each scene simple: one setting, one outfit, at most one key object and no partially hidden face.
+- Photo quality is a real phone's, not a photographer's: set capture per photo. Roughly half are "clean"; the rest are everyday imperfect shots chosen to fit the moment: "soft_focus" (slightly out of focus), "motion_blur" (taken while moving, in the car, laughing, dancing), "shaky" (hand shook, a little tilted), "grainy_low_light" (night, a dim bar or room) or "washed_out" (harsh sun, a faded look). Never give two stories in a row the same non-clean capture. post_1 stays "clean"; other post photos may be imperfect.
 - Hands are where renders break, so keep them easy: in POV shots show at most one hand, holding something simple (a cup, a phone, a piece of fruit) or resting; avoid close-ups of hands using utensils, chopsticks, pens or needles, and never both hands on a steering wheel. When food is the subject, show the plate or table without hands.
 - Body language: her hands never just hang at her sides. Give each Keira-visible scene one natural gesture that fits the moment (both hands around a mug, fingers pushing hair back, chin resting on a hand, hand over mouth while laughing, leaning on a counter, holding up the thing she found). Write it in the expression field together with the face, e.g. "laughing with her mouth open, head tipped back, one hand on her chest".
 - Energy matches the moment: cozy and low-key most of the time, lively only when the story calls for it (something funny: open-mouth laugh; a win: a little fist pump; a setback: eye-roll, flat mouth). Never over the top.
@@ -54,7 +55,7 @@ STYLE
 - Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon (if used) show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
 
 SCENES
-- A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings, makeup.
+- A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings, makeup, capture.
 - She is dressed for the situation and the content stays tasteful and non-explicit. Necklines, fitted clothes, sheer or lace tops, gym wear and sports bras are fine when the outfit calls for it; never nudity or underwear worn on its own.
 - Background text is fine if it is ordinary and meaningful (a street sign, a generic shop sign), but never a brand, logo or company name, and nothing written on her clothes. Overlay text is added later and is never part of the scene itself.
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.

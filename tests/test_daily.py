@@ -328,9 +328,13 @@ def test_summary_without_post_and_single_photo():
 def test_overlay_position_reaches_compose(tmp_path, env, monkeypatch):
     seen = []
     real = daily.to_story
-    monkeypatch.setattr(daily, "to_story", lambda raw, out, text, pos="bottom": (seen.append(pos), real(raw, out, text, pos))[1])
+    monkeypatch.setattr(
+        daily, "to_story",
+        lambda raw, out, text, pos="bottom", capture="clean": (seen.append((pos, capture)), real(raw, out, text, pos, capture))[1],
+    )
     plan = make_plan(feed=False, stories=1)
     plan.items[0].overlay_position = "top"
+    plan.items[0].scene.capture = "shaky"
     seed(tmp_path, plan)
     go(env, FakeClaude([ok()]), FakeGateway([render_result()]), tmp_path)
-    assert seen == ["top"]
+    assert seen == [("top", "shaky")]

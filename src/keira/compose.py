@@ -1,7 +1,7 @@
 import textwrap
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from keira.config import ROOT
 
@@ -79,15 +79,54 @@ def _draw_overlay(img: Image.Image, text: str, position: str = "bottom") -> None
         )
 
 
-def to_story(raw: Path, out: Path, overlay_text: str | None, position: str = "bottom") -> Path:
-    img = _cover(raw, STORY_SIZE)
-    if overlay_text:
+def _smear(img: Image.Image, dx: int, dy: int, steps: int) -> Image.Image:
+    """Average copies shifted along (dx, dy): a camera-shake streak."""
+    out = img
+    for k in range(1, steps):
+        shifted = ImageChops.offset(img, round(dx * k / steps), round(dy * k / steps))
+        out = Image.blend(out, shifted, 1 / (k + 1))
+    # offset wraps around: cut the wrapped edge strip and scale back up
+    w, h = img.size
+    return out.crop((abs(dx), abs(dy), w, h)).resize(img.size, Image.Resampling.LANCZOS)
+
+
+def _noise(img: Image.Image, amount: float) -> Image.Image:
+    grain = Image.effect_noise(img.size, 40).convert("RGB")
+    return Image.blend(img, grain, amount)
+
+
+def roughen(img: Image.Image, capture: str) -> Image.Image:
+    """Make a clean render look like an everyday phone photo: soft, shaky, grainy or washed out."""
+    if capture == "soft_focus":
+        return img.filter(ImageFilter.GaussianBlur(2.4))
+    if capture == "motion_blur":
+        return _smear(img, 18, 4, 9)
+    if capture == "shaky":
+        tilted = img.rotate(1.6, resample=Image.Resampling.BICUBIC)
+        w, h = img.size
+        tilted = ImageOps.fit(tilted.crop((w // 40, h // 40, w - w // 40, h - h // 40)), img.size)
+        return _smear(tilted, 7, 9, 5)
+    if capture == "grainy_low_light":
+        dim = ImageEnhance.Color(ImageEnhance.Brightness(img).enhance(0.78)).enhance(0.85)
+        return _noise(dim.filter(ImageFilter.GaussianBlur(0.8)), 0.14)
+    if capture == "washed_out":
+        flat = ImageEnhance.Contrast(img).enhance(0.75)
+        flat = ImageEnhance.Brightness(flat).enhance(1.1)
+        return ImageEnhance.Color(flat).enhance(0.8).filter(ImageFilter.GaussianBlur(0.9))
+    return img
+
+
+def to_story(
+    raw: Path, out: Path, overlay_text: str | None, position: str = "bottom", capture: str = "clean"
+) -> Path:
+    img = roughen(_cover(raw, STORY_SIZE), capture)
+    if overlay_text:  # drawn after roughen: the text stays crisp like an app overlay
         _draw_overlay(img, overlay_text, position)
     return _save_png(img, out, jpeg=True)
 
 
-def to_feed(raw: Path, out: Path) -> Path:
-    return _save_png(_cover(raw, FEED_SIZE), out, jpeg=True)
+def to_feed(raw: Path, out: Path, capture: str = "clean") -> Path:
+    return _save_png(roughen(_cover(raw, FEED_SIZE), capture), out, jpeg=True)
 
 
 def mirror(path: Path) -> Path:

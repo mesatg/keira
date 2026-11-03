@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel
@@ -15,6 +16,11 @@ class Scene(BaseModel):
     earrings: str = "thin silver hoop earrings"
     makeup: str = "natural minimal makeup"
     keira_visible: bool = True
+    # How the photo was taken. Anything but "clean" is degraded in compose (after QA), not in the render.
+    capture: Literal["clean", "soft_focus", "motion_blur", "shaky", "grainy_low_light", "washed_out"] = "clean"
+
+
+AMATEUR_HINT = "imperfect casual amateur phone snapshot, slightly off framing, not professional photography"
 
 
 class Character(BaseModel):
@@ -35,6 +41,7 @@ def load_character(path: Path = CHARACTER_FILE) -> Character:
 
 
 def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
+    style = [c.style_suffix] if scene.capture == "clean" else [c.style_suffix, AMATEUR_HINT]
     if not scene.keira_visible:
         return ", ".join(
             [
@@ -43,7 +50,7 @@ def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
                 scene.outfit,
                 scene.setting,
                 scene.lighting,
-                c.style_suffix,
+                *style,
                 c.safety_suffix,
             ]
         )
@@ -62,7 +69,7 @@ def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
             scene.earrings,
             scene.setting,
             scene.lighting,
-            c.style_suffix,
+            *style,
             c.safety_suffix,
         ]
     )

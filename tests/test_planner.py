@@ -119,6 +119,12 @@ def test_system_prompt_drops_old_rules():
         assert gone not in s
 
 
+def test_system_prompt_asks_for_imperfect_phone_photos():
+    s = build_system_prompt(load_character())
+    for capture in ("soft_focus", "motion_blur", "shaky", "grainy_low_light", "washed_out"):
+        assert capture in s
+
+
 def test_plan_week_asks_for_schedule_and_retries_on_bad_days():
     bad = ARC.model_copy(update={"post_day": 1, "reels_days": [1, 4]})
     claude = FakeClaude([bad, ARC])

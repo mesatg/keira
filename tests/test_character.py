@@ -51,3 +51,13 @@ def test_makeup_in_prompt():
     s = Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e", makeup="black winged eyeliner, plum lips")
     assert "black winged eyeliner, plum lips" in build_prompt(c, s, use_trigger=True)
     assert Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e").makeup == "natural minimal makeup"
+
+
+def test_amateur_capture_adds_snapshot_hint_but_no_blur_words():
+    c = load_character()
+    s = Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e", capture="motion_blur")
+    p = build_prompt(c, s, use_trigger=True)
+    assert "amateur" in p
+    assert "blur" not in p  # blur is added after QA, the render itself stays sharp
+    clean = build_prompt(c, Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e"), use_trigger=True)
+    assert "amateur" not in clean
