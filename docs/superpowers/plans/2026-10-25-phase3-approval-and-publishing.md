@@ -10,11 +10,18 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-22-keira-ai-influencer-design.md` §4–§5, §9.3, plus the design changes the user approved on 2026-10-25: Instagram API with Instagram Login (no Facebook page), `is_ai_generated=true` on every container, the app serves its own media (no R2), file store on a Railway volume (no Postgres).
 
+## Live account facts (set up with the user 2026-11-03)
+
+- Instagram: @kei.inla, account_type BUSINESS, IG user id in `.env`, token generated 2026-11-03 (60 days).
+- WhatsApp: Cloud API test number +1 555 152 7038 on app **keira-wa** in business portfolio **Esat Gözütok** (the kei.inla portfolio has a stuck WABA and cannot be used for WhatsApp). `META_APP_SECRET` is keira-wa's secret.
+- Morning template: name `keira_morning`, category Utility (Bilgilendirme), language Turkish, no header/footer/buttons, body: `Günaydın efendim. Bugünkü içerik planınız için onay talebi oluşturuldu: {{1}}. Lütfen inceleyip onaylayın.` — `{{1}}` is the short count line, e.g. `5 story, 1 post`.
+- Still to do at go-live: permanent `WA_TOKEN` via a system user in the Esat Gözütok portfolio; webhook URL + `WA_VERIFY_TOKEN` in keira-wa.
+
 ## Global Constraints
 
 - Instagram endpoints on `https://graph.instagram.com/{IG_API_VERSION}`; `IG_API_VERSION` lives only in `config.py` and is verified against Meta docs in Task 8 before the first real call.
 - Every Instagram media container (story, single image, carousel parent) is created with `is_ai_generated=true`; carousel children carry `is_carousel_item=true` and no AI flag (the flag goes on the parent).
-- Instagram limit: 50 API posts per 24 h (a carousel counts as one). The publisher stops and alerts at 45.
+- Instagram limit: the account's `content_publishing_limit` reports `quota_total` (100 per 24 h for @kei.inla on 2026-11-03; a carousel counts as one). The publisher stops and alerts at 90% of `quota_total`.
 - Secrets only in env/`.env`: `IG_ACCESS_TOKEN`, `IG_USER_ID`, `WA_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_TO`, `WA_VERIFY_TOKEN`, `META_APP_SECRET`, `PUBLIC_BASE_URL`, `ADMIN_TOKEN` (plus the existing `FAL_KEY`, `ANTHROPIC_API_KEY`). Never logged or echoed in WhatsApp messages.
 - WhatsApp webhook POSTs are rejected unless `X-Hub-Signature-256` matches HMAC-SHA256(`META_APP_SECRET`, raw body). Messages from any number other than `WA_TO` are ignored.
 - Media URLs are `{PUBLIC_BASE_URL}/media/{token}` with a random 32-hex token per item; unknown tokens return 404; no directory listing.
