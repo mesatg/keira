@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 from keira import approval, jobs
 from keira.config import Settings
@@ -26,6 +26,21 @@ MAX_BODY = 300 * 1024 * 1024
 MAX_MEMBER = 50 * 1024 * 1024
 MAX_TOTAL = 500 * 1024 * 1024
 CHUNK = 1024 * 1024
+
+# Meta requires a privacy policy URL before the app can be published (Live mode).
+PRIVACY_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keira - Privacy Policy</title></head>
+<body style="font-family: sans-serif; max-width: 680px; margin: 40px auto; padding: 0 16px; line-height: 1.5">
+<h1>Privacy Policy</h1>
+<p>Keira (@kei.inla) is an AI-generated virtual creator. This service publishes her content to Instagram and
+sends approval messages to a single operator over WhatsApp.</p>
+<p>We do not collect, sell or share personal data of the public. The only messages processed are those sent by
+the operator to approve or reject content; they are used solely for that purpose and are not shared with third
+parties.</p>
+<p>To request deletion of any data, email kei.inla.official@gmail.com.</p>
+</body></html>
+"""
 
 
 def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
@@ -124,6 +139,10 @@ def create_app(
     @app.get("/health")
     def health() -> dict:
         return {"ok": True}
+
+    @app.get("/privacy", response_class=HTMLResponse)
+    def privacy() -> str:
+        return PRIVACY_HTML
 
     @app.get("/webhook")
     def verify(

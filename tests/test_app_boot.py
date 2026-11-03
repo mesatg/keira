@@ -40,6 +40,11 @@ def test_health_returns_ok(tmp_path):
     assert resp.status_code == 200 and resp.json() == {"ok": True}
 
 
+def test_privacy_page_is_public(tmp_path):
+    resp = make_client(tmp_path).get("/privacy")
+    assert resp.status_code == 200 and "Privacy Policy" in resp.text
+
+
 def test_import_rejects_wrong_token(tmp_path):
     client = make_client(tmp_path)
     body = make_tar([("ledger.jsonl", b"x", None)])
