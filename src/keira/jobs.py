@@ -20,7 +20,9 @@ log = logging.getLogger(__name__)
 
 TOKEN_ALERT_WINDOW = timedelta(days=7)
 MISFIRE_GRACE_S = 3600
-JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token")
+JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights")
+# Story insights vanish when the story expires (24h), so they are saved hourly while it is live.
+STORY_METRICS = ("reach", "views", "replies", "shares", "total_interactions", "follows", "profile_visits", "navigation")
 
 
 @dataclass
@@ -167,6 +169,22 @@ def refresh_ig_token(settings: Settings, ig, wa, now_utc: datetime) -> None:
             _alert(wa, f"⚠️ Instagram token yenilenemedi ({type(e).__name__}); süresi dolmak üzere olabilir.")
 
 
+def collect_story_insights(settings: Settings, ig, now_utc: datetime) -> None:
+    """Save the latest insights of every live story; an expired story keeps its last saved values."""
+    today = now_utc.astimezone(LA).date()
+    for d in (today - timedelta(days=1), today):
+        for item_id, entry in store.item_status(settings.data_dir, d).items():
+            media_id = entry.get("published_id")
+            if not media_id or not item_id.startswith("story_"):
+                continue
+            try:
+                values = ig.media_insights(media_id, STORY_METRICS)
+            except Exception as e:  # noqa: BLE001
+                log.info("insights for %s %s unavailable: %s", d, item_id, type(e).__name__)
+                continue
+            store.update_item(settings.data_dir, d, item_id, insights=values, insights_at=now_utc.isoformat())
+
+
 _DAY_LOCKS: dict[date, threading.Lock] = {}
 _DAY_LOCKS_GUARD = threading.Lock()
 
@@ -290,6 +308,8 @@ def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> No
         publish_tick(settings, deps.ig, deps.wa, now_utc, run_regen=deps.run_regen)
     elif name == "refresh_ig_token":
         refresh_ig_token(settings, deps.ig, deps.wa, now_utc)
+    elif name == "story_insights":
+        collect_story_insights(settings, deps.ig, now_utc)
     else:
         raise KeyError(name)
 
@@ -310,6 +330,7 @@ def schedule_all(scheduler: BaseScheduler, settings: Settings, deps: Deps) -> No
         "reminder": cron(TR_REMINDER),
         "publish": IntervalTrigger(seconds=60),
         "refresh_ig_token": CronTrigger(day_of_week="mon", hour=3, minute=0, timezone=TR),
+        "story_insights": CronTrigger(minute=30, timezone=TR),
     }
     for name, trigger in triggers.items():
         scheduler.add_job(

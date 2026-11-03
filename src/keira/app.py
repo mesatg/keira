@@ -200,7 +200,7 @@ def create_app(
     def admin_run(job: str, background: BackgroundTasks) -> dict:
         if job not in jobs.JOB_NAMES:
             raise HTTPException(status_code=404)
-        needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig}
+        needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig, "story_insights": deps.ig}
         if job in needs and needs[job] is None:
             raise HTTPException(status_code=503, detail="job not configured")
         if jobs.is_running(job):

@@ -144,6 +144,23 @@ def test_refresh_token():
     assert make(handler).refresh_token() == ("NEW", 5184000)
 
 
+def test_media_insights():
+    def handler(request):
+        assert request.url.path == "/v24.0/999/insights"
+        assert request.url.params["metric"] == "reach,views"
+        return httpx.Response(200, json={"data": [
+            {"name": "reach", "period": "lifetime", "values": [{"value": 12}]},
+            {"name": "views", "period": "lifetime", "values": [{"value": 30}]},
+        ]})
+
+    assert make(handler).media_insights("999", ("reach", "views")) == {"reach": 12, "views": 30}
+
+
+def test_media_insights_bad_shape_raises():
+    with pytest.raises(InstagramError):
+        make(lambda r: httpx.Response(200, json={"data": [{"name": "reach"}]})).media_insights("1", ("reach",))
+
+
 def test_error_message_surfaces_without_token():
     def handler(request):
         return httpx.Response(400, json={"error": {"message": "Invalid image", "code": 100}})

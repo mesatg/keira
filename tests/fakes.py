@@ -113,6 +113,10 @@ class FakeInstagram:
         self._record("refresh_token")
         return "fake-refreshed-token", 5184000
 
+    def media_insights(self, media_id: str, metrics: tuple[str, ...]) -> dict[str, int]:
+        self._record("media_insights", media_id, metrics)
+        return {m: len(m) for m in metrics}
+
 
 class FakeWhatsApp:
     """Test double for WhatsAppGateway; records sent messages as (method, args) tuples."""

@@ -118,6 +118,15 @@ class InstagramGateway:
         except (KeyError, IndexError, TypeError, ValueError):
             raise InstagramError("Unexpected content_publishing_limit response") from None
 
+    def media_insights(self, media_id: str, metrics: tuple[str, ...]) -> dict[str, int]:
+        body = self._request(
+            "GET", self._versioned(f"{media_id}/insights"), params={"metric": ",".join(metrics)}
+        )
+        try:
+            return {m["name"]: int(m["values"][0]["value"]) for m in body["data"]}
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise InstagramError("Unexpected insights response") from None
+
     def refresh_token(self) -> tuple[str, int]:
         body = self._request("GET", "refresh_access_token", params={"grant_type": "ig_refresh_token"})
         try:

@@ -210,12 +210,36 @@ def test_refresh_failure_silent_when_far_from_expiry(tmp_path):
     assert wa.sent == []
 
 
-def test_schedule_all_registers_five_jobs():
+def test_story_insights_saved_for_published_stories(tmp_path):
+    s = settings_for(tmp_path)
+    make_day(tmp_path, D, stories=(time(8), time(11, 30)), posts=1)
+    store.update_item(tmp_path, D, "story_1", published_id="m1")
+    store.update_item(tmp_path, D, "post_1", published_id="m9")
+    ig = FakeInstagram()
+    jobs.collect_story_insights(s, ig, utc(D.year, D.month, D.day, 22))  # LA afternoon of D
+    status = store.item_status(tmp_path, D)
+    assert status["story_1"]["insights"]["reach"] == len("reach")
+    assert status["story_1"]["insights_at"].startswith(f"{D.isoformat()}T22")
+    assert "insights" not in status["story_2"]  # not published
+    assert "insights" not in status["post_1"]  # posts are measured later, not here
+    assert [c[1][0] for c in ig.calls] == ["m1"]
+
+
+def test_story_insights_keep_last_values_when_story_expired(tmp_path):
+    s = settings_for(tmp_path)
+    make_day(tmp_path, D, stories=(time(8),))
+    store.update_item(tmp_path, D, "story_1", published_id="m1", insights={"reach": 5}, insights_at="x")
+    ig = FakeInstagram(fail_on={"media_insights": InstagramError("expired")})
+    jobs.collect_story_insights(s, ig, utc(D.year, D.month, D.day, 22))
+    assert store.item_status(tmp_path, D)["story_1"]["insights"] == {"reach": 5}
+
+
+def test_schedule_all_registers_six_jobs():
     scheduler = BackgroundScheduler()
     deps = jobs.Deps(wa=FakeWhatsApp(), ig=FakeInstagram(), run_day=lambda d: None, run_regen=lambda d: None)
     jobs.schedule_all(scheduler, Settings(_env_file=None), deps)
     registered = {j.id: j for j in scheduler.get_jobs()}
-    assert set(registered) == {"produce", "morning", "reminder", "publish", "refresh_ig_token"}
+    assert set(registered) == {"produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights"}
     for j in registered.values():
         assert j.coalesce is True and j.max_instances == 1
     for name, hour in (("produce", "7"), ("morning", "10"), ("reminder", "16")):
@@ -228,6 +252,9 @@ def test_schedule_all_registers_five_jobs():
     weekly = registered["refresh_ig_token"].trigger
     assert isinstance(weekly, CronTrigger)
     assert str(weekly.fields[weekly.FIELD_NAMES.index("day_of_week")]) == "mon"
+    hourly = registered["story_insights"].trigger
+    assert isinstance(hourly, CronTrigger)
+    assert str(hourly.fields[hourly.FIELD_NAMES.index("minute")]) == "30"
 
 
 def admin_client(tmp_path, admin_token="adm"):
