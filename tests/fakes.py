@@ -97,9 +97,9 @@ class FakeInstagram:
     def wait_finished(self, container_id: str, *, tries: int = 10, delay_s: float = 3.0) -> None:
         self._record("wait_finished", container_id)
         status = self.status_sequence.pop(0) if len(self.status_sequence) > 1 else self.status_sequence[0]
-        if status != "FINISHED":
-            if status in ("ERROR", "EXPIRED"):
-                raise InstagramError(f"Container {container_id} ended with status {status}")
+        # Non-terminal statuses (e.g. IN_PROGRESS) are treated as finished in the fake.
+        if status in ("ERROR", "EXPIRED"):
+            raise InstagramError(f"Container {container_id} ended with status {status}")
 
     def publish(self, container_id: str) -> str:
         self._record("publish", container_id)

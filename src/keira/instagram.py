@@ -44,9 +44,16 @@ class InstagramGateway:
     def _versioned(path: str) -> str:
         return f"{IG_API_VERSION}/{path}"
 
+    @staticmethod
+    def _media_id(body: object, what: str) -> str:
+        media_id = body.get("id") if isinstance(body, dict) else None
+        if not media_id:
+            raise InstagramError(f"Unexpected {what} response")
+        return str(media_id)
+
     def _create(self, data: dict) -> str:
         body = self._request("POST", self._versioned(f"{self._user_id}/media"), data=data)
-        return body["id"]
+        return self._media_id(body, "media container")
 
     def create_story(self, image_url: str) -> str:
         return self._create({"image_url": image_url, "media_type": "STORIES", "is_ai_generated": "true"})
@@ -70,7 +77,7 @@ class InstagramGateway:
         status = None
         for attempt in range(tries):
             body = self._request("GET", self._versioned(container_id), params={"fields": "status_code"})
-            status = body.get("status_code")
+            status = body.get("status_code") if isinstance(body, dict) else None
             if status == "FINISHED":
                 return
             if status in ("ERROR", "EXPIRED"):
@@ -85,7 +92,7 @@ class InstagramGateway:
         body = self._request(
             "POST", self._versioned(f"{self._user_id}/media_publish"), data={"creation_id": container_id}
         )
-        return body["id"]
+        return self._media_id(body, "media_publish")
 
     def publishing_usage(self) -> tuple[int, int]:
         body = self._request(
@@ -103,5 +110,5 @@ class InstagramGateway:
         body = self._request("GET", "refresh_access_token", params={"grant_type": "ig_refresh_token"})
         try:
             return body["access_token"], int(body["expires_in"])
-        except (KeyError, ValueError):
+        except (KeyError, TypeError, ValueError):
             raise InstagramError("Unexpected refresh_access_token response") from None

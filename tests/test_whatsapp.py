@@ -171,3 +171,20 @@ def test_fake_whatsapp_records_messages():
     fake.send_text("hi")
     fake.send_buttons("t", [("a", "A")])
     assert fake.sent == [("send_text", ("hi",)), ("send_buttons", ("t", [("a", "A")]))]
+
+
+def test_verify_signature_non_ascii_header_is_false():
+    assert verify_signature("secret", b"{}", "sha256=\u00e9\u00e9") is False
+
+
+def test_parse_template_quick_reply_button():
+    msg = {"from": "1", "type": "button", "button": {"payload": "review:2026-11-03", "text": "Incele"}}
+    assert parse_webhook(wrap(messages=[msg])) == [Incoming("1", "button", "review:2026-11-03")]
+    msg = {"from": "1", "type": "button", "button": {"text": "Incele"}}
+    assert parse_webhook(wrap(messages=[msg])) == [Incoming("1", "button", "Incele")]
+
+
+def test_parse_skips_non_dict_items():
+    bad = {"entry": ["x", {"changes": ["y", {"value": "z"}, {"value": {"messages": ["q", 3, None]}}]}]}
+    assert parse_webhook(bad) == []
+    assert parse_webhook({"entry": "nope"}) == []

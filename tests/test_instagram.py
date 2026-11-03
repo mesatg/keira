@@ -172,3 +172,24 @@ def test_fake_instagram_records_and_follows_status_sequence():
     with pytest.raises(InstagramError):
         fake.wait_finished(cid)
     assert [c[0] for c in fake.calls] == ["create_story", "wait_finished", "wait_finished"]
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(200, json={}),
+    httpx.Response(200, text="not json"),
+    httpx.Response(200, json=[1]),
+])
+def test_malformed_2xx_responses_raise_instagram_error(response):
+    gw = make(lambda r: response)
+    with pytest.raises(InstagramError, match="Unexpected"):
+        gw.create_story("https://x/a.jpg")
+    with pytest.raises(InstagramError, match="Unexpected"):
+        gw.publish("c1")
+    with pytest.raises(InstagramError, match="Unexpected"):
+        gw.refresh_token()
+
+
+def test_refresh_token_non_numeric_expiry():
+    gw = make(lambda r: httpx.Response(200, json={"access_token": "N", "expires_in": "soon"}))
+    with pytest.raises(InstagramError, match="Unexpected"):
+        gw.refresh_token()

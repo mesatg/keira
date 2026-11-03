@@ -29,25 +29,39 @@ def verify_signature(app_secret: str, raw_body: bytes, header: str | None) -> bo
     if not app_secret or not header or not header.startswith("sha256="):
         return False
     expected = hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header[len("sha256="):])
+    return hmac.compare_digest(expected.encode(), header[len("sha256="):].encode("utf-8"))
+
+
+def _dicts(items: object) -> list[dict]:
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
 
 def parse_webhook(payload: dict) -> list[Incoming]:
     """Extract button replies and text messages; status callbacks and other kinds are ignored."""
     out: list[Incoming] = []
-    for entry in payload.get("entry") or []:
-        for change in entry.get("changes") or []:
-            for msg in (change.get("value") or {}).get("messages") or []:
+    if not isinstance(payload, dict):
+        return out
+    for entry in _dicts(payload.get("entry")):
+        for change in _dicts(entry.get("changes")):
+            value = change.get("value")
+            for msg in _dicts(value.get("messages") if isinstance(value, dict) else None):
                 sender = msg.get("from")
                 if not sender:
                     continue
                 kind = msg.get("type")
                 if kind == "interactive":
-                    reply = (msg.get("interactive") or {}).get("button_reply") or {}
-                    if reply.get("id"):
+                    reply = msg.get("interactive")
+                    reply = reply.get("button_reply") if isinstance(reply, dict) else None
+                    if isinstance(reply, dict) and reply.get("id"):
                         out.append(Incoming(sender, "button", reply["id"]))
+                elif kind == "button":
+                    button = msg.get("button")
+                    val = (button.get("payload") or button.get("text")) if isinstance(button, dict) else None
+                    if val:
+                        out.append(Incoming(sender, "button", val))
                 elif kind == "text":
-                    body = (msg.get("text") or {}).get("body")
+                    text = msg.get("text")
+                    body = text.get("body") if isinstance(text, dict) else None
                     if body is not None:
                         out.append(Incoming(sender, "text", body))
     return out
