@@ -328,3 +328,16 @@ def test_run_job_skips_when_lock_held(tmp_path):
         lock.release()
     assert seen == []
     assert jobs.run_job("produce", settings_for(tmp_path), deps, utc(2026, 11, 4, 4)) is True
+
+
+def test_admin_status_needs_token_and_hides_media_tokens(tmp_path):
+    from keira import store as st
+    client, _ = admin_client(tmp_path)
+    assert client.get("/admin/status/2026-11-04").status_code == 403
+    st.mark_item(tmp_path, date(2026, 11, 4), "story_1", "ready")
+    st.update_item(tmp_path, date(2026, 11, 4), "story_1", media_token="a" * 32)
+    r = client.get("/admin/status/2026-11-04", headers={"Authorization": "Bearer adm"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"]["story_1"] == {"status": "ready"} and body["scheduler"] is None
+    assert client.get("/admin/status/nope", headers={"Authorization": "Bearer adm"}).status_code == 400

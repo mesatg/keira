@@ -13,7 +13,7 @@ from typing import Callable
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
-from keira import approval, jobs
+from keira import approval, jobs, store
 from keira.config import Settings
 from keira.publisher import media_path
 from keira.whatsapp import parse_webhook, verify_signature
@@ -207,6 +207,25 @@ def create_app(
             raise HTTPException(status_code=409, detail="job already running")
         background.add_task(jobs.run_job, job, settings, deps, datetime.now(timezone.utc))
         return {"ok": True, "job": job}
+
+    @app.get("/admin/status/{day}", dependencies=[Depends(require_admin)])
+    def admin_status(day: str) -> dict:
+        """Read-only view of one LA day: item times, statuses (media tokens left out) and scheduler state."""
+        try:
+            d = date.fromisoformat(day)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="day must be YYYY-MM-DD") from None
+        plan = store.load_plan(settings.data_dir, d)
+        items = {i.id: {"kind": i.kind, "la_time": i.la_time.strftime("%H:%M")} for i in plan.items} if plan else {}
+        status = {
+            k: {f: v for f, v in e.items() if f != "media_token"}
+            for k, e in store.item_status(settings.data_dir, d).items()
+        }
+        sched = app.state.scheduler
+        next_runs = (
+            {j.id: str(j.next_run_time) for j in sched.get_jobs()} if sched is not None and sched.running else None
+        )
+        return {"server_utc": datetime.now(timezone.utc).isoformat(), "plan": items, "status": status, "scheduler": next_runs}
 
     @app.post("/admin/import", dependencies=[Depends(require_admin)])
     async def admin_import(request: Request) -> dict:
