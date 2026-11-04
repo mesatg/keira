@@ -98,7 +98,7 @@ def test_run_day_happy_path(tmp_path, env):
     assert fal.calls[-1][1]["image_size"] == "portrait_4_3"
     assert Image.open(items / "post_3.png").size == (1080, 1350)
     summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
-    assert "18:00" in summary and "26 Ekim" in summary and "The Thrift Quest" in summary
+    assert "18:00 TR / 08:00 LA" in summary and "26 Ekim" in summary and "The Thrift Quest" in summary
     assert "✋ Bugün elle:" in summary and "poll sticker" in summary
     assert "wore denim" in (tmp_path / "life_log.jsonl").read_text(encoding="utf-8")
 

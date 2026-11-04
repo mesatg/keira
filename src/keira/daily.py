@@ -186,7 +186,7 @@ def summary_tr(plan: DayPlan, report: DayReport, arc_title: str | None = None) -
         "",
     ]
     for item in plan.items:
-        tr = to_tr(d, item.la_time).strftime("%H:%M")
+        tr = f"{to_tr(d, item.la_time):%H:%M} TR / {item.la_time:%H:%M} LA"
         if item.kind == "feed":
             if item.id != "post_1":
                 continue

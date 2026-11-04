@@ -202,7 +202,7 @@ def decision_status_text(data_dir: Path, d: date) -> str | None:
     if not ready or any(not e.get("decision") and not e.get("published_id") for e in ready.values()):
         return None
     plan = store.load_plan(data_dir, d)
-    times = {i.id: f"{to_tr(d, i.la_time):%H:%M}" for i in plan.items} if plan else {}
+    times = {i.id: f"{to_tr(d, i.la_time):%H:%M} TR / {i.la_time:%H:%M} LA" for i in plan.items} if plan else {}
     lines = []
     for item_id, entry in sorted(ready.items(), key=lambda kv: times.get(kv[0], "")):
         state = "📤 paylaşıldı" if entry.get("published_id") else DECISION_LABELS.get(entry["decision"], entry["decision"])
@@ -243,7 +243,7 @@ def review(data_dir: Path, d: date, wa, base_url: str, *, undecided_only: bool =
         if undecided_only and entry.get("decision"):
             continue
         item = by_id.get(item_id)
-        when = f"{to_tr(d, item.la_time):%H:%M} TR" if item else ""
+        when = f"{to_tr(d, item.la_time):%H:%M} TR / {item.la_time:%H:%M} LA" if item else ""
         label = (item.caption or item.overlay_text or "") if item else ""
         caption = f"{item_id} - {when}\n{label}".strip()
         wa.send_image_with_buttons(
