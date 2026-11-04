@@ -48,3 +48,42 @@ def test_regen_button_marks_decision_and_pending_is_per_item(tmp_path):
     assert "story_1" not in store.item_status(tmp_path, D)
     assert store.item_status(tmp_path, D)["story_2"]["decision"] == "regenerate"
     assert approval.flush_expired(tmp_path, t0 + timedelta(minutes=32)) == []
+
+
+def test_text_after_all_decided_sends_status_not_buttons(tmp_path):
+    from datetime import datetime, time, timezone
+
+    from daydata import D, make_day
+    from fakes import FakeWhatsApp
+
+    from keira import approval, store
+
+    make_day(tmp_path, D, stories=(time(8), time(11, 30), time(19)))
+    (store.day_dir(tmp_path, D) / "summary_tr.md").write_text("OZET", encoding="utf-8")
+    store.update_item(tmp_path, D, "story_1", decision="approved", published_id="m1")
+    store.update_item(tmp_path, D, "story_2", decision="rejected")
+    store.update_item(tmp_path, D, "story_3", decision="approved")
+    wa = FakeWhatsApp()
+    now = datetime(2026, 11, 4, 8, tzinfo=timezone.utc)
+    approval.handle_incoming(tmp_path, wa, "text", "tamam bunları paylaş", now=now)
+    assert [m for m, _ in wa.sent] == ["send_text"]
+    text = wa.sent[0][1][0]
+    assert "OZET" not in text
+    assert "story_1" in text and "paylaşıldı" in text
+    assert "story_2" in text and "reddedildi" in text
+    assert "story_3" in text and "onaylı" in text
+
+
+def test_text_with_undecided_items_still_asks(tmp_path):
+    from datetime import datetime, time, timezone
+
+    from daydata import D, make_day
+    from fakes import FakeWhatsApp
+
+    from keira import approval, store
+
+    make_day(tmp_path, D, stories=(time(8), time(11, 30)))
+    store.update_item(tmp_path, D, "story_1", decision="rejected")
+    wa = FakeWhatsApp()
+    approval.handle_incoming(tmp_path, wa, "text", "selam", now=datetime(2026, 11, 4, 8, tzinfo=timezone.utc))
+    assert [m for m, _ in wa.sent] == ["send_text", "send_buttons"]

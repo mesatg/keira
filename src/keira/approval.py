@@ -193,8 +193,35 @@ def summary_text(data_dir: Path, d: date) -> str:
     return f"{d.isoformat()} için hazır içerik yok."
 
 
+DECISION_LABELS = {"approved": "✅ onaylı", "rejected": "❌ reddedildi", "regenerate": "🔄 yeniden üretiliyor"}
+
+
+def decision_status_text(data_dir: Path, d: date) -> str | None:
+    """Where every ready item stands, or None while any of them still waits for a decision."""
+    ready = {i: e for i, e in store.item_status(data_dir, d).items() if e.get("status") == "ready"}
+    if not ready or any(not e.get("decision") and not e.get("published_id") for e in ready.values()):
+        return None
+    plan = store.load_plan(data_dir, d)
+    times = {i.id: f"{to_tr(d, i.la_time):%H:%M}" for i in plan.items} if plan else {}
+    lines = []
+    for item_id, entry in sorted(ready.items(), key=lambda kv: times.get(kv[0], "")):
+        state = "📤 paylaşıldı" if entry.get("published_id") else DECISION_LABELS.get(entry["decision"], entry["decision"])
+        lines.append(f"{times.get(item_id, '')} {item_id}: {state}".strip())
+    footer = "Onaylılar saatinde paylaşılacak." if any(
+        e.get("decision") == "approved" and not e.get("published_id") for e in ready.values()
+    ) else ""
+    return "\n".join(["Kararların kayıtlı:", *lines, footer]).strip()
+
+
 def resend_summary(data_dir: Path, wa, d: date) -> None:
-    """Free-form messages only work inside the 24h window a user message opens: answer with today's summary."""
+    """Free-form messages only work inside the 24h window a user message opens: answer with today's summary.
+
+    Once every item has a decision there is nothing to ask: answer with where each item stands instead.
+    """
+    status = decision_status_text(data_dir, d)
+    if status:
+        _reply(wa, status)
+        return
     _reply(wa, summary_text(data_dir, d))
     if _ready_ids(data_dir, d):
         try:
