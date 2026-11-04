@@ -217,3 +217,23 @@ def test_visible_story_overlay_must_be_bottom():
     s = s.model_copy(update={"overlay_position": "top"})
     plan = DayPlan(date=date(2026, 10, 27), arc_beat="b", items=[s], life_log_entry="x")
     assert any("must be bottom" in e for e in validate_day_plan(plan, post_day=False))
+
+
+def test_solo_photo_of_keira_must_be_a_selfie():
+    p = plan(TUESDAY, stories(), 0)
+    third_person = SCENE.model_copy(update={"framing": "waist-up shot", "setting": "grocery store aisle"})
+    p.items[0] = p.items[0].model_copy(update={"scene": third_person})
+    assert has(validate_day_plan(p, post_day=False), "selfie")
+
+
+def test_friend_taken_photo_is_fine_when_friends_are_there():
+    p = plan(TUESDAY, stories(), 0)
+    with_friends = SCENE.model_copy(update={"framing": "candid photo taken by her friend", "setting": "Korean BBQ"})
+    p.items[0] = p.items[0].model_copy(update={"scene": with_friends})
+    assert validate_day_plan(p, post_day=False) == []
+
+
+def test_pov_needs_no_selfie():
+    p = plan(TUESDAY, stories(), 0)
+    p.items[1] = p.items[1].model_copy(update={"scene": POV_SCENE.model_copy(update={"framing": "her hand on a cart"})})
+    assert validate_day_plan(p, post_day=False) == []

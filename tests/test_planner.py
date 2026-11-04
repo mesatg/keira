@@ -17,7 +17,7 @@ ARC = WeeklyArc(week_start=MON, title="The thrift jacket hunt", beats=[f"beat {i
 def scene() -> Scene:
     return Scene(
         setting="sunny Koreatown street", outfit="denim jacket", lighting="soft morning light",
-        framing="medium shot", expression="half-smile",
+        framing="front-camera selfie", expression="half-smile",
     )
 
 
@@ -109,7 +109,7 @@ def test_system_prompt_is_stable():
     a, b = build_system_prompt(c), build_system_prompt(c)
     assert a == b
     assert "2026" not in a
-    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "40 characters", "300 characters", "overlay_position", "post_1", "front-camera selfies"):
+    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "40 characters", "300 characters", "overlay_position", "post_1", "front-camera selfie at arm's length"):
         assert needle in a
 
 

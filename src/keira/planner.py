@@ -40,7 +40,7 @@ LANGUAGE AND TEXT
 STYLE
 - {p['style']}
 - Candid, unposed moments only (sipping, laughing, mid-step, front-camera selfie), never stiff poses.
-- Photo style early on: mostly front-camera selfies (more intimate), sometimes a candid taken by a friend, plus POV shots.
+- Who took the photo must make sense. When she is alone (an errand, the market, a drive, home, the gym, a walk) every photo of her is a selfie she takes herself: a front-camera selfie at arm's length or a mirror selfie, and the framing says so; otherwise it is a POV shot. A photo taken by someone else only happens when friends are with her (a special day, an event, a dinner or hangout with friends), and then the scene says the friend took it (e.g. framing "candid photo taken by her friend across the table").
 - Framing is mostly close-up, selfie or waist-up; full body rarely and only to show an outfit.
 - Vary her expression from story to story like a real person's day: sleepy, bored, tired, fed up, deadpan, focused, playful, laughing, confident and quietly alluring (always tasteful). She is not always smiling; never give two stories in a row the same expression, and write the expression concretely in the scene (e.g. "tired half-lidded eyes, no smile").
 - Her everyday wardrobe never changes with a theme. A costume or themed outfit is worn only on the day of the event; before that, themed pieces appear only as objects she finds, holds or works on, while she herself wears her usual cozy style.
@@ -51,7 +51,7 @@ STYLE
 - Hands are where renders break, so keep them easy: in POV shots show at most one hand, holding something simple (a cup, a phone, a piece of fruit) or resting; avoid close-ups of hands using utensils, chopsticks, pens or needles, and never both hands on a steering wheel. When food is the subject, show the plate or table without hands.
 - Body language: her hands never just hang at her sides. Give each Keira-visible scene one natural gesture that fits the moment (both hands around a mug, fingers pushing hair back, chin resting on a hand, hand over mouth while laughing, leaning on a counter, holding up the thing she found). Write it in the expression field together with the face, e.g. "laughing with her mouth open, head tipped back, one hand on her chest".
 - Energy matches the moment: cozy and low-key most of the time, lively only when the story calls for it (something funny: open-mouth laugh; a win: a little fist pump; a setback: eye-roll, flat mouth). Never over the top.
-- post_1 always has keira_visible=true; the other post photos may be selfies, friend-taken shots or POV. Every day needs at least one POV story and at least one story showing her.
+- post_1 always has keira_visible=true; the other post photos may be selfies, POV, or friend-taken shots from moments with friends. Every day needs at least one POV story and at least one story showing her.
 - Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon (if used) show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
 
 SCENES

@@ -69,6 +69,10 @@ class QAResult(BaseModel):
     issues: list[str] = []
 
 
+# Someone else can only take her photo when someone is with her.
+COMPANY_WORDS = ("friend", "party", "crowd", "concert", "date night", "group", "taken by")
+
+
 def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
     """Return human-readable rule violations (empty list = valid)."""
     errors: list[str] = []
@@ -107,6 +111,16 @@ def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
     for name in REQUIRED_SLOTS:
         if name not in covered:
             errors.append(f"no story in the {name} slot")
+
+    for item in plan.items:
+        if not item.scene.keira_visible:
+            continue
+        scene_text = f"{item.scene.framing} {item.scene.setting}".lower()
+        if "selfie" not in scene_text and not any(w in scene_text for w in COMPANY_WORDS):
+            errors.append(
+                f"{item.id} shows Keira but nobody is with her to take the photo: make the framing a "
+                "selfie (front-camera at arm's length or a mirror selfie), or put the friends in the scene"
+            )
 
     if stories:
         if not any(s.scene.keira_visible for s in stories):

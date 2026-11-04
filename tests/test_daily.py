@@ -20,7 +20,7 @@ MON = date(2026, 10, 26)
 
 
 def scene():
-    return Scene(setting="street", outfit="denim jacket", lighting="soft", framing="medium", expression="smile")
+    return Scene(setting="street", outfit="denim jacket", lighting="soft", framing="selfie", expression="smile")
 
 
 def make_plan(d=MON, feed=True, stories=5, photos=3):
