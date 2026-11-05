@@ -1,7 +1,6 @@
+import re
 from datetime import date, time
 from typing import Literal
-
-import re
 
 from pydantic import BaseModel, field_validator
 
@@ -70,6 +69,9 @@ class QAResult(BaseModel):
 
 
 # Someone else can only take her photo when someone is with her.
+# Motion blur or a shaky frame needs something moving.
+MOTION_RE = re.compile(r"\b(gym|workout|working out|pilates|walk\w*|run|runs|running|jog\w*|hik\w*|danc\w*|laugh\w*)")
+
 COMPANY_WORDS = ("friend", "party", "crowd", "concert", "date night", "group")
 
 
@@ -121,6 +123,20 @@ def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
                 f"{item.id} shows Keira but nobody is with her to take the photo: make the framing a "
                 "selfie (front-camera at arm's length or a mirror selfie), or put the friends in the scene"
             )
+
+    rough = [s.id for s in stories if s.scene.capture != "clean"]
+    if len(rough) > 1:
+        errors.append(
+            f"too many blurry or imperfect stories ({', '.join(rough)}): keep at most one non-clean capture a day"
+        )
+    for item in plan.items:
+        if item.scene.capture in ("motion_blur", "shaky"):
+            text = f"{item.scene.framing} {item.scene.setting} {item.scene.expression}".lower()
+            if not MOTION_RE.search(text):
+                errors.append(
+                    f"{item.id} is {item.scene.capture} but nothing moves: use it only for a workout, walk, run, "
+                    "dance or a mid-laugh selfie, otherwise make it clean"
+                )
 
     if stories:
         if not any(s.scene.keira_visible for s in stories):

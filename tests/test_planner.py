@@ -230,3 +230,8 @@ def test_system_prompt_food_gestures_and_selfie_wording():
     p = build_system_prompt(load_character())
     assert '"OK" or peace sign' in p and "holding the plate up next to her face" in p
     assert 'starts with the word "selfie"' in p
+
+
+def test_system_prompt_keeps_most_photos_sharp():
+    s = build_system_prompt(load_character())
+    assert "most photos are sharp" in s and "At most one non-clean story a day" in s

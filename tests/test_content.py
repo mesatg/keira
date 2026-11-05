@@ -244,3 +244,25 @@ def test_taken_by_a_stranger_is_not_company():
     solo = SCENE.model_copy(update={"framing": "candid shot taken by a passerby", "setting": "grocery store"})
     p.items[0] = p.items[0].model_copy(update={"scene": solo})
     assert has(validate_day_plan(p, post_day=False), "selfie")
+
+
+def _with_capture(i, capture, **scene):
+    return lambda p: p.items.__setitem__(
+        i, p.items[i].model_copy(update={"scene": p.items[i].scene.model_copy(update={"capture": capture, **scene})})
+    )
+
+
+def test_at_most_one_imperfect_story_a_day():
+    p = plan(TUESDAY, stories(), 0)
+    _with_capture(0, "grainy_low_light")(p)
+    _with_capture(2, "washed_out")(p)
+    assert has(validate_day_plan(p, post_day=False), "at most one non-clean")
+
+
+def test_motion_blur_needs_movement():
+    p = plan(TUESDAY, stories(), 0)
+    _with_capture(0, "motion_blur", setting="brunch table")(p)
+    assert has(validate_day_plan(p, post_day=False), "nothing moves")
+    p = plan(TUESDAY, stories(), 0)
+    _with_capture(0, "shaky", expression="mid-laugh")(p)
+    assert validate_day_plan(p, post_day=False) == []
