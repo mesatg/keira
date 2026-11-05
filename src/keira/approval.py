@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import threading
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -237,7 +237,11 @@ def review(data_dir: Path, d: date, wa, base_url: str, *, undecided_only: bool =
     plan = store.load_plan(data_dir, d)
     by_id = {i.id: i for i in plan.items} if plan else {}
     sent = 0
-    for item_id, entry in store.item_status(data_dir, d).items():
+    statuses = store.item_status(data_dir, d)
+    # in the order they will be published
+    order = sorted(statuses, key=lambda i: (by_id[i].la_time if i in by_id else time.max, i))
+    for item_id in order:
+        entry = statuses[item_id]
         if entry.get("status") != "ready" or entry.get("published_id"):
             continue
         if undecided_only and entry.get("decision"):

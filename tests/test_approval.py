@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 from daydata import D, make_day
 from fakes import FakeWhatsApp
@@ -66,3 +66,10 @@ def test_review_sends_one_message_per_ready_item(tmp_path):
     assert [title for _, title in buttons] == ["✅ Onayla", "❌ Reddet", "🔄 Yeniden"]
     assert buttons[0][0] == "approve:2026-11-04:story_1"
     assert "story_1" in caption
+
+
+def test_review_sends_items_in_publish_time_order(tmp_path):
+    make_day(tmp_path, stories=(time(15), time(9)), posts=1)
+    wa = FakeWhatsApp()
+    approval.review(tmp_path, D, wa, "https://keira.example/")
+    assert [args[1].split(" - ")[0] for _, args in wa.sent] == ["story_2", "post_1", "story_1"]
