@@ -224,3 +224,9 @@ def test_plan_day_passes_creator_note():
 
 def test_system_prompt_keeps_hands_simple():
     assert "Hands are where renders break" in build_system_prompt(load_character())
+
+
+def test_system_prompt_food_gestures_and_selfie_wording():
+    p = build_system_prompt(load_character())
+    assert '"OK" or peace sign' in p and "holding the plate up next to her face" in p
+    assert 'starts with the word "selfie"' in p

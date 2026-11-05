@@ -237,3 +237,10 @@ def test_pov_needs_no_selfie():
     p = plan(TUESDAY, stories(), 0)
     p.items[1] = p.items[1].model_copy(update={"scene": POV_SCENE.model_copy(update={"framing": "her hand on a cart"})})
     assert validate_day_plan(p, post_day=False) == []
+
+
+def test_taken_by_a_stranger_is_not_company():
+    p = plan(TUESDAY, stories(), 0)
+    solo = SCENE.model_copy(update={"framing": "candid shot taken by a passerby", "setting": "grocery store"})
+    p.items[0] = p.items[0].model_copy(update={"scene": solo})
+    assert has(validate_day_plan(p, post_day=False), "selfie")

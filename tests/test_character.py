@@ -61,3 +61,19 @@ def test_amateur_capture_adds_snapshot_hint_but_no_blur_words():
     assert "blur" not in p  # blur is added after QA, the render itself stays sharp
     clean = build_prompt(c, Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e"), use_trigger=True)
     assert "amateur" not in clean
+
+
+def test_selfie_framing_puts_camera_hint_first():
+    c = load_character()
+    s = Scene(setting="grocery aisle", outfit="hoodie", lighting="fluorescent",
+              framing="selfie at arm's length in the aisle", expression="smirk")
+    p = build_prompt(c, s, use_trigger=True)
+    assert p.startswith("photo of k3ira woman, smartphone front-camera selfie she takes herself")
+
+
+def test_mirror_selfie_hint_and_no_hint_for_friend_shot():
+    c = load_character()
+    mirror = Scene(setting="gym", outfit="set", lighting="bright", framing="mirror selfie", expression="calm")
+    assert "phone clearly visible in the reflection" in build_prompt(c, mirror, use_trigger=False)
+    friend = mirror.model_copy(update={"framing": "candid photo taken by her friend"})
+    assert "selfie" not in build_prompt(c, friend, use_trigger=False)

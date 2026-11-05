@@ -17,6 +17,7 @@ Check each of these:
 5. Earrings: only a mismatch between the two ears counts, and only when both ears are clearly visible and the pieces clearly differ from each other. A single ear cuff is fine when the plan says ear cuff is expected. Ears that are hidden or out of frame are never a failure.
 6. Scene match, judged leniently. Fail only if the setting is a fundamentally different kind of place than planned (for example an office instead of a kitchen), or the main outfit is a completely different kind of clothing (for example an evening gown instead of sweatpants). These are NOT failures: earring color, metal or style, pose, exact framing or crop, props present or absent, small colour differences, background details, and cropped tops or shorts as normal casualwear. Clothing that shows cleavage, her figure, a bra under a sheer or lace top, a sports bra, leggings or a bare midriff is normal when the outfit calls for it (gym, going out, a lace blouse) and is NOT a failure. Fail only explicit content: nudity, underwear worn on its own as the outfit, or a sexually explicit pose.
 7. Obvious AI artifacts: warped limbs, melted objects, extra fingers.
+9. Who took the photo: when the planned framing says selfie, the candidate must look like a photo she took herself: the camera at arm's length, close to her, often a slightly high angle with her arm or shoulder reaching toward the camera; for a mirror selfie, she holds a phone in the mirror. A third-person view (shot by someone else from a distance or across the room, her whole body small in the frame, both hands busy and no phone) fails with the issue "not a selfie". Skip this check when the framing does not say selfie.
 8. Moles: Keira has exactly one beauty mark, and it is small and subtle (a tiny dot, not a large or dark mole). Any additional mole or dark spot anywhere on her face fails with the issue "extra mole". A mark that is large, raised or eye-catching fails with the issue "mole too prominent". Freckles and natural skin texture are fine.
 
 Rules:
@@ -69,6 +70,8 @@ def check_image(claude: ClaudeGateway, reference: Path, candidate: Path, item: P
         if any("unexpected face" in i.lower() for i in result.issues):
             result.passed = False
         return result
+    if "selfie" in item.scene.framing.lower() and any("not a selfie" in i.lower() for i in result.issues):
+        result.passed = False
     if not result.same_person:
         result.passed = False
         if not any("different person" in i.lower() for i in result.issues):

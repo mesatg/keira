@@ -70,7 +70,7 @@ class QAResult(BaseModel):
 
 
 # Someone else can only take her photo when someone is with her.
-COMPANY_WORDS = ("friend", "party", "crowd", "concert", "date night", "group", "taken by")
+COMPANY_WORDS = ("friend", "party", "crowd", "concert", "date night", "group")
 
 
 def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:

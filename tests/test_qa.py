@@ -188,3 +188,14 @@ def test_qa_checks_hand_anatomy_carefully():
 def test_qa_allows_meaningful_text_but_not_brands():
     assert "meaningful background text is fine" in QA_SYSTEM
     assert "brand visible" in QA_SYSTEM and "garbled text" in QA_SYSTEM
+
+
+def test_not_a_selfie_fails_a_selfie_item(tmp_path):
+    ref, cand = tmp_path / "ref.webp", tmp_path / "cand.png"
+    ref.write_bytes(b"r")
+    cand.write_bytes(b"c")
+    it = item()
+    it.scene.framing = "selfie at arm's length"
+    out = check_image(FakeClaude([result(passed=True, issues=["not a selfie"])]), ref, cand, it)
+    assert out.passed is False
+    assert "not a selfie" in QA_SYSTEM

@@ -216,7 +216,11 @@ def create_app(
         except ValueError:
             raise HTTPException(status_code=400, detail="day must be YYYY-MM-DD") from None
         plan = store.load_plan(settings.data_dir, d)
-        items = {i.id: {"kind": i.kind, "la_time": i.la_time.strftime("%H:%M")} for i in plan.items} if plan else {}
+        items = {
+            i.id: {"kind": i.kind, "la_time": i.la_time.strftime("%H:%M"), "visible": i.scene.keira_visible,
+                   "framing": i.scene.framing, "setting": i.scene.setting}
+            for i in plan.items
+        } if plan else {}
         status = {
             k: {f: v for f, v in e.items() if f != "media_token"}
             for k, e in store.item_status(settings.data_dir, d).items()
