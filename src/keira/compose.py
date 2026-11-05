@@ -98,7 +98,7 @@ def _noise(img: Image.Image, amount: float) -> Image.Image:
 def roughen(img: Image.Image, capture: str) -> Image.Image:
     """Make a clean render look like an everyday phone photo: soft, shaky, grainy or washed out."""
     if capture == "soft_focus":
-        return img.filter(ImageFilter.GaussianBlur(2.4))
+        return img.filter(ImageFilter.GaussianBlur(1.4))
     if capture == "motion_blur":
         return _smear(img, 18, 4, 9)
     if capture == "shaky":
