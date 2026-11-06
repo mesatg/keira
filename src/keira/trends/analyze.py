@@ -1,12 +1,21 @@
 import base64
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from keira.character import load_character
 from keira.claude_gateway import ClaudeError
-from keira.trends.models import TrendAnalysis, TrendIdea
+from keira.trends.models import SampleVideo, TrendAnalysis, TrendIdea
 
 MAX_FRAMES = 15
+MAX_CAPTION = 300
+
+
+@dataclass(frozen=True)
+class AnalyzedSample:
+    sample: SampleVideo
+    frames: list[Path]
+    transcript: str | None
 
 SYSTEM = """You analyse one trending short-video idea for Keira, a virtual Instagram creator, and report through the structured fields.
 You receive a text block (title, countries, platforms, numbers, sample captions, transcripts, Keira's persona) followed by frames taken in order from the sample videos.
@@ -48,11 +57,16 @@ def _image_block(path: Path) -> dict:
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
 
 
+def _image_block(path: Path) -> dict:
+    data = base64.standard_b64encode(path.read_bytes()).decode("ascii")
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
+
+
 def _num(n: int | None) -> str:
     return "n/a" if n is None else str(n)
 
 
-def _text(idea: TrendIdea, transcripts: list[str | None], persona: str) -> str:
+def _text(idea: TrendIdea, samples: list[AnalyzedSample], persona: str) -> str:
     lines = [
         f"Trend: {idea.title} ({idea.kind}), lifecycle: {idea.lifecycle}",
         f"Countries: {', '.join(idea.countries)}",
@@ -70,26 +84,30 @@ def _text(idea: TrendIdea, transcripts: list[str | None], persona: str) -> str:
             f"comments {_num(s.comments)}, shares {_num(s.shares)}, posts 7d {_num(s.posts_7d)}, growth 7d {growth}"
         )
     lines.append("")
-    lines.append("Sample videos:")
-    samples = [v for s in idea.signals for v in s.sample_videos]
-    for i, v in enumerate(samples):
-        lines.append(f"- {v.url}: views {_num(v.views)}, likes {_num(v.likes)}, caption: {v.caption}")
-        transcript = transcripts[i] if i < len(transcripts) else None
-        if transcript:
-            lines.append(f"  transcript: {transcript}")
+    lines.append("Analysed sample videos (frames follow in this order):")
+    for i, a in enumerate(samples, 1):
+        v = a.sample
+        lines.append(
+            f"{i}. {v.url}: views {_num(v.views)}, likes {_num(v.likes)}, comments {_num(v.comments)}, "
+            f"shares {_num(v.shares)}"
+        )
+        lines.append(f"   caption: {v.caption[:MAX_CAPTION]}")
+        lines.append(f"   transcript: {a.transcript or 'no transcript'}")
     return "\n".join(lines)
 
 
 def analyze_idea(
     idea: TrendIdea,
-    frames: list[Path],
-    transcripts: list[str | None],
+    samples: list[AnalyzedSample],
     claude,
     persona: str,
 ) -> TrendAnalysis:
-    content = [{"type": "text", "text": _text(idea, transcripts, persona)}]
+    content = [{"type": "text", "text": _text(idea, samples, persona)}]
+    frames = [f for a in samples for f in a.frames if f.exists()]
     content += [_image_block(p) for p in frames[:MAX_FRAMES]]
-    try:
-        return claude.parse("trends_analysis", system=SYSTEM, content=content, schema=TrendAnalysis, effort="medium")
-    except ClaudeError:
-        return claude.parse("trends_analysis", system=SYSTEM, content=content, schema=TrendAnalysis, effort="medium")
+    for attempt in range(2):
+        try:
+            return claude.parse("trends_analysis", system=SYSTEM, content=content, schema=TrendAnalysis, effort="medium")
+        except ClaudeError:
+            if attempt == 1:
+                raise

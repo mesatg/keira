@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from keira.claude_gateway import ClaudeError
-from keira.trends.analyze import SYSTEM, analyze_idea, persona_text
+from keira.trends.analyze import SYSTEM, AnalyzedSample, analyze_idea, persona_text
 from keira.trends.models import (
     AudioNote,
     ProductionNote,
@@ -70,6 +70,14 @@ def _idea() -> TrendIdea:
     )
 
 
+def _sample(url="https://x/s", views=10, caption="c", frames=(), transcript=None) -> AnalyzedSample:
+    return AnalyzedSample(
+        SampleVideo(url=url, download_url=None, views=views, likes=1, comments=0, shares=0, caption=caption),
+        list(frames),
+        transcript,
+    )
+
+
 def _frames(tmp_path: Path, n: int) -> list[Path]:
     out = []
     for i in range(n):
@@ -81,7 +89,7 @@ def _frames(tmp_path: Path, n: int) -> list[Path]:
 
 def test_analyze_sends_frames_and_numbers(tmp_path):
     claude = FakeClaude([_analysis()])
-    result = analyze_idea(_idea(), _frames(tmp_path, 10), ["hello transcript"], claude, "persona here")
+    result = analyze_idea(_idea(), [_sample(caption="sample caption one", frames=_frames(tmp_path, 10), transcript="hello transcript")], claude, "persona here")
     assert result == _analysis()
     call = claude.calls[0]
     assert call["kind"] == "trends_analysis"
@@ -104,7 +112,7 @@ def test_analyze_sends_frames_and_numbers(tmp_path):
 
 def test_analyze_caps_frames_at_15(tmp_path):
     claude = FakeClaude([_analysis()])
-    analyze_idea(_idea(), _frames(tmp_path, 20), [], claude, "p")
+    analyze_idea(_idea(), [_sample(frames=_frames(tmp_path, 10)), _sample(frames=_frames(tmp_path, 10))], claude, "p")
     images = [b for b in claude.calls[0]["content"] if b["type"] == "image"]
     assert len(images) == 15
     assert base64.standard_b64decode(images[14]["source"]["data"]) == b"jpg\x0e"
@@ -113,14 +121,49 @@ def test_analyze_caps_frames_at_15(tmp_path):
 def test_analyze_retries_once_then_raises(tmp_path):
     claude = FakeClaude([ClaudeError("x"), ClaudeError("y")])
     with pytest.raises(ClaudeError, match="y"):
-        analyze_idea(_idea(), _frames(tmp_path, 1), [None], claude, "p")
+        analyze_idea(_idea(), [_sample(frames=_frames(tmp_path, 1))], claude, "p")
     assert len(claude.calls) == 2
 
 
 def test_analyze_retry_succeeds(tmp_path):
     claude = FakeClaude([ClaudeError("x"), _analysis()])
-    assert analyze_idea(_idea(), _frames(tmp_path, 1), [None], claude, "p") == _analysis()
+    assert analyze_idea(_idea(), [_sample(frames=_frames(tmp_path, 1))], claude, "p") == _analysis()
     assert len(claude.calls) == 2
+
+
+def test_transcripts_pair_with_their_own_samples(tmp_path):
+    idea = _idea()
+    extra = idea.signals[0].model_copy(
+        update={"sample_videos": [idea.signals[0].sample_videos[0].model_copy(update={"url": "https://x/first", "views": 1})]}
+    )
+    idea.signals.append(extra)
+    claude = FakeClaude([_analysis()])
+    samples = [
+        _sample(url="https://x/b", views=777, caption="cap B", transcript="said B"),
+        _sample(url="https://x/c", views=888, caption="cap C", transcript=None),
+    ]
+    analyze_idea(idea, samples, claude, "p")
+    text = claude.calls[0]["content"][0]["text"]
+    assert "https://x/first" not in text.split("Analysed sample videos")[1]
+    b = text.index("https://x/b")
+    c = text.index("https://x/c")
+    block_b, block_c = text[b:c], text[c:]
+    assert "views 777" in block_b and "cap B" in block_b and "said B" in block_b
+    assert "views 888" in block_c and "cap C" in block_c and "no transcript" in block_c
+
+
+def test_missing_frame_is_skipped(tmp_path):
+    frames = _frames(tmp_path, 2) + [tmp_path / "gone.jpg"]
+    claude = FakeClaude([_analysis()])
+    analyze_idea(_idea(), [_sample(frames=frames)], claude, "p")
+    assert len([b for b in claude.calls[0]["content"] if b["type"] == "image"]) == 2
+
+
+def test_long_caption_truncated(tmp_path):
+    claude = FakeClaude([_analysis()])
+    analyze_idea(_idea(), [_sample(caption="x" * 1000)], claude, "p")
+    text = claude.calls[0]["content"][0]["text"]
+    assert "x" * 300 in text and "x" * 301 not in text
 
 
 def test_system_prompt_rules():
