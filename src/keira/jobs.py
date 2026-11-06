@@ -15,12 +15,15 @@ from keira import approval, store
 from keira.config import TR_MORNING, TR_PRODUCE, TR_REMINDER, Settings
 from keira.publisher import ensure_media_tokens, publish_due
 from keira.schedule import LA, TR
+from keira.trends.announce import after_scan, announce_due, trend_week
+from keira.trends.models import TrendIdea, TrendReport
 
 log = logging.getLogger(__name__)
 
 TOKEN_ALERT_WINDOW = timedelta(days=7)
 MISFIRE_GRACE_S = 3600
-JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights")
+JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights", "trend_scan")
+NO_APIFY_TOKEN = "⚠️ APIFY_TOKEN yok, trend taraması yapılamadı."
 # Story insights vanish when the story expires (24h), so they are saved hourly while it is live.
 STORY_METRICS = ("reach", "views", "replies", "shares", "total_interactions", "follows", "profile_visits", "navigation")
 
@@ -33,6 +36,7 @@ class Deps:
     ig: object
     run_day: Callable[[date], object]
     run_regen: Callable[[date], object]
+    scan: Callable[[str, datetime, bool], TrendReport] | None = None  # (week, now_utc, force)
 
 
 # --- helpers --------------------------------------------------------------------------------
@@ -187,6 +191,25 @@ def collect_story_insights(settings: Settings, ig, now_utc: datetime) -> None:
             store.update_item(settings.data_dir, d, item_id, insights=values, insights_at=now_utc.isoformat())
 
 
+def trend_scan(settings: Settings, wa, scan: Callable[[str, datetime, bool], TrendReport] | None,
+               now_utc: datetime, *, force: bool = False) -> None:
+    """Scan this week's trends (idempotent: a no-op after a good scan unless forced), then announce if pending."""
+    week = trend_week(now_utc)
+    if scan is None:
+        marker = Path(settings.data_dir) / "trends" / week / "no_apify_token_alerted"
+        if not marker.exists():
+            _alert(wa, NO_APIFY_TOKEN)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        return
+    try:
+        report = scan(week, now_utc, force)
+    except Exception:  # noqa: BLE001 - never crash the scheduler
+        log.exception("trend scan failed for %s", week)
+        return
+    _safe("trend announcement", lambda: after_scan(settings, wa, report))
+
+
 _DAY_LOCKS: dict[date, threading.Lock] = {}
 _DAY_LOCKS_GUARD = threading.Lock()
 
@@ -276,6 +299,51 @@ def make_run_day(settings: Settings) -> Callable[[date], object]:
     return run
 
 
+def make_scan(settings: Settings) -> Callable[[str, datetime, bool], TrendReport]:
+    """The real (paid) weekly trend scan; gateways are built per call like make_run_day."""
+
+    def run(week: str, now_utc: datetime, force: bool) -> TrendReport:
+        from keira.budget import BudgetGuard
+        from keira.claude_gateway import ClaudeGateway
+        from keira.fal_gateway import FalGateway
+        from keira.trends.apify import ApifyGateway
+        from keira.trends.scan import scan_week
+
+        return scan_week(
+            week,
+            now_utc,
+            data_dir=Path(settings.data_dir),
+            apify=ApifyGateway(settings),
+            claude=ClaudeGateway(settings),
+            fal=FalGateway(settings),
+            guard=BudgetGuard(Path(settings.data_dir) / "ledger.jsonl"),
+            force=force,
+        )
+
+    return run
+
+
+def make_analyze(settings: Settings) -> Callable[[TrendReport, TrendIdea], None]:
+    """Re-analyse one idea of a report in place with the real (paid) gateways."""
+
+    def run(report: TrendReport, idea: TrendIdea) -> None:
+        from keira.claude_gateway import ClaudeGateway
+        from keira.fal_gateway import FalGateway
+        from keira.trends.apify import ApifyGateway
+        from keira.trends.scan import analyze_one
+
+        analyze_one(
+            report,
+            idea,
+            data_dir=Path(settings.data_dir),
+            apify=ApifyGateway(settings),
+            claude=ClaudeGateway(settings),
+            fal=FalGateway(settings),
+        )
+
+    return run
+
+
 # --- wiring ---------------------------------------------------------------------------------
 
 
@@ -286,24 +354,33 @@ def is_running(name: str) -> bool:
     return _LOCKS[name].locked()
 
 
-def run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> bool:
-    """Run one job unless the same job is already running (admin and scheduler share the lock)."""
+def with_lock(name: str, action: Callable[[], object]) -> bool:
+    """Run action under the job's lock unless that job is already running (admin and scheduler share it)."""
     lock = _LOCKS[name]
     if not lock.acquire(blocking=False):
         log.warning("job %s skipped: already running", name)
         return False
     try:
-        _run_job(name, settings, deps, now_utc)
+        action()
     finally:
         lock.release()
     return True
+
+
+def run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> bool:
+    """Run one job unless the same job is already running."""
+    return with_lock(name, lambda: _run_job(name, settings, deps, now_utc))
 
 
 def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> None:
     if name == "produce":
         produce(settings, now_utc, run_day=deps.run_day, wa=deps.wa)
     elif name == "morning":
-        morning(settings, deps.wa, now_utc)
+        try:
+            morning(settings, deps.wa, now_utc)
+        finally:  # also when the summary was already seen and morning sent nothing
+            if now_utc.astimezone(TR).weekday() == 6:
+                _safe("trend announcement", lambda: announce_due(settings, deps.wa, now_utc))
     elif name == "reminder":
         reminder(settings, deps.wa, now_utc)
     elif name == "publish":
@@ -312,6 +389,8 @@ def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> No
         refresh_ig_token(settings, deps.ig, deps.wa, now_utc)
     elif name == "story_insights":
         collect_story_insights(settings, deps.ig, now_utc)
+    elif name == "trend_scan":
+        trend_scan(settings, deps.wa, deps.scan, now_utc)
     else:
         raise KeyError(name)
 
@@ -333,9 +412,13 @@ def schedule_all(scheduler: BaseScheduler, settings: Settings, deps: Deps) -> No
         "publish": IntervalTrigger(seconds=60),
         "refresh_ig_token": CronTrigger(day_of_week="mon", hour=3, minute=0, timezone=TR),
         "story_insights": CronTrigger(minute=30, timezone=TR),
+        "trend_scan": CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=TR),
+        # the same job again: scan_week is idempotent, so this is a no-op after a good 04:00 scan
+        "trend_scan_retry": CronTrigger(day_of_week="sun", hour=7, minute=0, timezone=TR),
     }
+    job_of = {"trend_scan_retry": "trend_scan"}
     for name, trigger in triggers.items():
         scheduler.add_job(
-            job(name), trigger, id=name, coalesce=True, max_instances=1, replace_existing=True,
+            job(job_of.get(name, name)), trigger, id=name, coalesce=True, max_instances=1, replace_existing=True,
             misfire_grace_time=60 if name == "publish" else MISFIRE_GRACE_S,
         )

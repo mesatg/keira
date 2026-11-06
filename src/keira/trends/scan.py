@@ -236,19 +236,27 @@ def _collect(report: TrendReport, data_dir: Path, apify, now_utc: datetime) -> t
     return signals, tiktok_ok, ig_available
 
 
+def _save(data_dir: Path, report: TrendReport) -> None:
+    """save_report that keeps an announce_pending flag the 10:00 announcement set on disk meanwhile."""
+    if not report.announce_pending:
+        current = load_report(data_dir, report.week)
+        report.announce_pending = current is not None and current.announce_pending
+    save_report(data_dir, report)
+
+
 def _finish(report: TrendReport, data_dir: Path, status: str, failure: str | None = None) -> TrendReport:
     report.status = status
     report.failure = failure
     report.spent_usd = round(trend_spend(_ledger_path(data_dir), report.started_at), 4)
     report.finished_at = datetime.now(UTC)
-    save_report(data_dir, report)
+    _save(data_dir, report)
     return report
 
 
 def _keep(good: TrendReport, data_dir: Path, note: str) -> TrendReport:
     """A forced rerun did not produce a report: keep the previous good one, with a note."""
     good.notes.append(note)
-    save_report(data_dir, good)
+    _save(data_dir, good)
     return good
 
 
@@ -274,12 +282,13 @@ def scan_week(
 ) -> TrendReport:
     existing = load_report(data_dir, week)
     if existing is not None and not force:
-        if existing.status == "running":
+        # attempts == 0: the announcement's placeholder, not a scan; it is scanned like a fresh week
+        if existing.status == "running" and existing.attempts > 0:
             if now_utc - existing.started_at <= STALE_RUNNING:
                 return existing  # another scan is in progress
             existing.status, existing.failure = "failed", "tarama yarıda kaldı"
             if existing.attempts >= 2:
-                save_report(data_dir, existing)
+                _save(data_dir, existing)
                 return existing
         if existing.status in ("done", "partial"):
             return existing
@@ -296,19 +305,19 @@ def scan_week(
         token=existing.token if existing is not None else new_token(),
         status="running",
         started_at=now_utc,
-        week_started_at=_week_since(existing) if existing is not None else now_utc,
+        week_started_at=_week_since(existing) if existing is not None and existing.attempts > 0 else now_utc,
         finished_at=None,
         attempts=(existing.attempts if existing is not None else 0) + 1,
         notes=[],
         ideas=[],
         spent_usd=0.0,
         announced_at=good.announced_at if good is not None else None,
-        announce_pending=good.announce_pending if good is not None else False,
+        announce_pending=existing.announce_pending if existing is not None else False,
     )
     if refusal is not None:
         return _finish(report, data_dir, "failed", refusal)
 
-    save_report(data_dir, report)
+    _save(data_dir, report)
     try:
         persona = persona_text()  # before any paid call
         signals, tiktok_ok, ig_available = _collect(report, data_dir, apify, now_utc)
@@ -317,14 +326,14 @@ def scan_week(
                 return _keep(good, data_dir, "yeniden tarama başarısız: Apify verisi alınamadı")
             return _finish(report, data_dir, "failed", "Apify verisi alınamadı")
         report.ideas = build_ideas(signals, ig_available=ig_available)
-        save_report(data_dir, report)
+        _save(data_dir, report)
 
         for k, idea in enumerate(report.ideas[:TREND_ANALYZE_TOP]):
             if _week_spend(data_dir, report) + idea_reserve_usd(idea) > TREND_WEEKLY_LIMIT_USD:
                 report.notes.append(f"bütçe limiti: {k} trend incelendi")
                 break
             analyze_one(report, idea, data_dir=data_dir, apify=apify, claude=claude, fal=fal, persona=persona)
-            save_report(data_dir, report)
+            _save(data_dir, report)
         return _finish(report, data_dir, "partial" if report.notes else "done")
     except Exception as e:  # noqa: BLE001 - any surprise ends as a saved failed report
         if good is not None:

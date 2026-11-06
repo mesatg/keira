@@ -234,12 +234,15 @@ def test_story_insights_keep_last_values_when_story_expired(tmp_path):
     assert store.item_status(tmp_path, D)["story_1"]["insights"] == {"reach": 5}
 
 
-def test_schedule_all_registers_six_jobs():
+def test_schedule_all_registers_every_job():
     scheduler = BackgroundScheduler()
     deps = jobs.Deps(wa=FakeWhatsApp(), ig=FakeInstagram(), run_day=lambda d: None, run_regen=lambda d: None)
     jobs.schedule_all(scheduler, Settings(_env_file=None), deps)
     registered = {j.id: j for j in scheduler.get_jobs()}
-    assert set(registered) == {"produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights"}
+    assert set(registered) == {
+        "produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights", "trend_scan",
+        "trend_scan_retry",
+    }
     for j in registered.values():
         assert j.coalesce is True and j.max_instances == 1
     for name, hour in (("produce", "7"), ("morning", "10"), ("reminder", "16")):
