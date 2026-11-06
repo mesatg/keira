@@ -25,9 +25,22 @@ SELFIE_HINT = (
     "just out of frame, her face close to the lens, slightly high angle, wide-angle phone lens"
 )
 MIRROR_SELFIE_HINT = (
-    "mirror selfie, she holds her smartphone in one hand in front of the mirror, the phone clearly visible "
-    "in the reflection"
+    "mirror selfie: the photo shows her reflection in a mirror, the mirror's frame and edge clearly visible "
+    "in the shot, she holds her smartphone in one hand with the phone clearly visible in the reflection"
 )
+GESTURES = {
+    "peace sign": "her hand clearly making a peace sign, index and middle fingers raised in a V, the other fingers folded",
+    "ok sign": "her hand clearly making an OK sign, thumb and index finger touching in a circle, the other three fingers raised",
+    "thumbs up": "her hand clearly giving a thumbs up, fist closed with the thumb pointing up",
+}
+
+
+def gesture_hint(scene: "Scene") -> str | None:
+    text = f"{scene.framing} {scene.setting}".lower().replace('"', "").replace("-", " ")
+    for word, hint in GESTURES.items():
+        if word in text:
+            return hint
+    return None
 
 
 def camera_hint(scene: "Scene") -> str | None:
@@ -66,6 +79,7 @@ def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
         return ", ".join(
             [
                 "first-person POV smartphone photo, no face visible",
+                *([gesture_hint(scene)] if gesture_hint(scene) else []),
                 scene.framing,
                 scene.outfit,
                 scene.setting,
@@ -80,6 +94,8 @@ def build_prompt(c: Character, scene: Scene, *, use_trigger: bool) -> str:
     hint = camera_hint(scene)
     if hint:
         parts.append(hint)
+    if gesture_hint(scene):
+        parts.append(gesture_hint(scene))
     # Expression goes first: the LoRA was trained mostly on smiling photos and
     # drifts back to a smile when the expression comes late in the prompt.
     parts.append(f"facial expression: {scene.expression}")

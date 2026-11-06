@@ -77,3 +77,18 @@ def test_mirror_selfie_hint_and_no_hint_for_friend_shot():
     assert "phone clearly visible in the reflection" in build_prompt(c, mirror, use_trigger=False)
     friend = mirror.model_copy(update={"framing": "candid photo taken by her friend"})
     assert "selfie" not in build_prompt(c, friend, use_trigger=False)
+
+
+def test_gesture_hint_for_pov_and_selfie():
+    c = load_character()
+    pov = Scene(setting="taco table", outfit="", lighting="night", keira_visible=False,
+                framing="POV top-down of the plate, one hand making a peace sign at the edge", expression="")
+    assert "index and middle fingers raised in a V" in build_prompt(c, pov, use_trigger=False)
+    selfie = Scene(setting="cafe", outfit="tee", lighting="day", framing='selfie with an "OK" sign', expression="grin")
+    assert "thumb and index finger touching in a circle" in build_prompt(c, selfie, use_trigger=False)
+
+
+def test_mirror_selfie_shows_the_mirror_frame():
+    c = load_character()
+    s = Scene(setting="entryway", outfit="coat", lighting="day", framing="full-body mirror selfie", expression="calm")
+    assert "mirror's frame and edge clearly visible" in build_prompt(c, s, use_trigger=False)

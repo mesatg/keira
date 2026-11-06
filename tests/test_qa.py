@@ -199,3 +199,12 @@ def test_not_a_selfie_fails_a_selfie_item(tmp_path):
     out = check_image(FakeClaude([result(passed=True, issues=["not a selfie"])]), ref, cand, it)
     assert out.passed is False
     assert "not a selfie" in QA_SYSTEM
+
+
+@pytest.mark.parametrize("issue", ["gesture missing", "pointless hand", "mirror not visible"])
+def test_hand_and_mirror_issues_force_fail(tmp_path, issue):
+    ref, cand = tmp_path / "ref.webp", tmp_path / "cand.png"
+    ref.write_bytes(b"r")
+    cand.write_bytes(b"c")
+    out = check_image(FakeClaude([result(passed=True, issues=[issue])]), ref, cand, item())
+    assert out.passed is False and issue in QA_SYSTEM
