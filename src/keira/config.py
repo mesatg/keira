@@ -13,10 +13,11 @@ ENDPOINTS = {
     "reference_edit": "fal-ai/flux-pro/kontext",
     "lora_train": "fal-ai/flux-lora-fast-training",
     "lora_render": "fal-ai/flux-lora",
+    "trends_transcribe": "fal-ai/whisper",
 }
 
 # Estimated USD price per call.
-PRICES_USD = {"reference_edit": 0.04, "lora_train": 2.00, "lora_render": 0.035}
+PRICES_USD = {"reference_edit": 0.04, "lora_train": 2.00, "lora_render": 0.035, "trends_transcribe": 0.01}
 
 CLAUDE_MODEL = "claude-opus-5-5"
 # USD per million tokens.
@@ -33,6 +34,56 @@ IG_QUOTA_STOP_RATIO = 0.9
 TR_PRODUCE = time(7, 0)
 TR_MORNING = time(10, 0)
 TR_REMINDER = time(16, 0)
+
+# Weekly reels trend research (Apify). TREND_COUNTRIES maps country code -> region.
+TREND_COUNTRIES = {
+    "US": "us",
+    "GB": "europe",
+    "DE": "europe",
+    "FR": "europe",
+    "IT": "europe",
+    "ES": "europe",
+    "NL": "europe",
+    "SE": "europe",
+    "NO": "europe",
+    "DK": "europe",
+    "TR": "europe",
+    "KR": "asia",
+    "JP": "asia",
+}
+TREND_IG_HASHTAGS = [
+    "grwm",
+    "outfittransition",
+    "koreanstyle",
+    "ootd",
+    "pov",
+    "fashiontok",
+    "outfitideas",
+    "dayinmylife",
+    "thrifthaul",
+    "streetstyle",
+]
+TREND_ANALYZE_TOP = 18
+TREND_WEEKLY_LIMIT_USD = 5.0
+
+APIFY_BASE = "https://api.apify.com/v2"
+APIFY_ACTORS = {
+    "tiktok_trends": "automation-lab/tiktok-creative-center-scraper",
+    "tiktok_videos": "clockworks/tiktok-scraper",
+    "ig_hashtag": "apify/instagram-hashtag-scraper",
+}
+APIFY_LIMITS = {
+    "tiktok_hashtags": 20,
+    "tiktok_sounds": 15,
+    "tiktok_videos": 15,
+    "ig_per_hashtag": 30,
+    "samples_per_idea": 3,
+}
+# USD per result, Free-plan rates, read 2026-11-06 from
+# https://apify.com/automation-lab/tiktok-creative-center-scraper (0.0031043 per row + 0.005 start),
+# https://apify.com/clockworks/tiktok-scraper (store headline from 1.70/1000; Free tier rounded up),
+# https://apify.com/apify/instagram-hashtag-scraper (Free plan 2.60/1000).
+APIFY_UNIT_USD = {"tiktok_trends": 0.0032, "tiktok_videos": 0.003, "ig_hashtag": 0.0026}
 
 
 class Settings(BaseSettings):
@@ -55,4 +106,5 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""
     public_base_url: str = ""
     admin_token: str = ""
+    apify_token: str = ""
     publish_posts: bool = False

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from keira.schedule import LA
 
-HARD_STOP_KINDS = {"video", "voice"}
+HARD_STOP_KINDS = {"video", "voice", "trends", "trends_analysis", "trends_transcribe"}
 
 
 class BudgetGuard:
