@@ -68,17 +68,49 @@ def test_save_and_load_roundtrip(tmp_path):
 
 def test_html_lists_every_idea():
     ideas = [_idea(i, analysed=i < 18) for i in range(40)]
-    html = render_html(_report(ideas), "https://k.example")
+    ideas[0].frame_names = ["frame_0.jpg", "frame_7.jpg"]
+    html = render_html(_report(ideas))
     assert html.count('class="card"') == 18
     assert html.count('<tr class="row">') == 40
     assert "SUMMARY-TXT" in html and "KEI-TXT" in html and "🇺🇸" in html
     assert "/trends/2026-11-08/frames/idea-0/frame_0.jpg?t=tok" in html
+    assert "/trends/2026-11-08/frames/idea-0/frame_7.jpg?t=tok" in html
+    assert html.count("<img") == 2  # ideas with frame_names=[] render no img
+
+
+def test_html_no_frames_no_img():
+    html = render_html(_report([_idea(1, analysed=True)]))
+    assert "<img" not in html
+
+
+def test_html_non_http_links_not_clickable():
+    idea = _idea(1, analysed=True)
+    idea.signals[0].sample_videos[0].url = "javascript:alert(1)"
+    html = render_html(_report([idea]))
+    assert 'href="javascript' not in html
+    assert "javascript:alert(1)" in html
+
+
+def test_token_and_week_are_url_encoded():
+    rep = _report([_idea(1, analysed=True)]).model_copy(update={"token": "a&b c"})
+    idea = rep.ideas[0]
+    idea.frame_names = ["frame_0.jpg"]
+    assert "?t=a%26b%20c" in render_html(rep)
+    assert "?t=a%26b%20c" in render_index([rep])
+    assert "?t=a%26b%20c" in announcement_text(rep, "https://k.example")
+
+
+def test_load_report_corrupt_returns_none(tmp_path):
+    d = trends_dir(tmp_path, "2026-11-08")
+    d.mkdir(parents=True)
+    (d / "report.json").write_text("{not json", encoding="utf-8")
+    assert load_report(tmp_path, "2026-11-08") is None
 
 
 def test_html_escapes_text():
     idea = _idea(1, analysed=True, title="<script>x</script>")
     idea.analysis_note = "<b>note</b>"
-    html = render_html(_report([idea], notes=["<i>n</i>"]), "https://k.example")
+    html = render_html(_report([idea], notes=["<i>n</i>"]))
     assert "<script>x</script>" not in html
     assert "&lt;script&gt;x&lt;/script&gt;" in html
     assert "<b>note</b>" not in html and "<i>n</i>" not in html
@@ -87,7 +119,7 @@ def test_html_escapes_text():
 def test_html_marks_missing_parts_and_declining():
     idea = _idea(1, analysed=True, parts={"spread": None, "platform": 10.0, "growth": 5.0, "engagement": None},
                  lifecycle="declining")
-    html = render_html(_report([idea]), "https://k.example")
+    html = render_html(_report([idea]))
     assert "veri yok" in html
     assert "geç kalındı" in html
 

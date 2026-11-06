@@ -67,6 +67,7 @@ class TrendIdea(BaseModel):
     lifecycle: Literal["rising", "peak", "declining", "unknown"]
     analysis: TrendAnalysis | None = None
     analysis_note: str | None = None
+    frame_names: list[str] = []
 
 
 class TrendReport(BaseModel):

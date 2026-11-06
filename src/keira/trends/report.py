@@ -3,8 +3,7 @@ import re
 import secrets
 from html import escape
 from pathlib import Path
-
-from pydantic import ValidationError
+from urllib.parse import quote, urlparse
 
 from keira.store import _atomic_write
 from keira.trends.models import TrendIdea, TrendReport
@@ -12,7 +11,6 @@ from keira.trends.models import TrendIdea, TrendReport
 _FRAME_RE = re.compile(r"^frame_\d+\.jpg$")
 _ID_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 _WEEK_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-FRAMES_SHOWN = 5
 
 PART_LABELS = {"spread": "Yayılım", "platform": "İki platform", "growth": "Büyüme", "engagement": "Etkileşim"}
 LIFECYCLE_LABELS = {"rising": "yükseliyor", "peak": "zirvede", "declining": "geç kalındı", "unknown": "bilinmiyor"}
@@ -44,14 +42,14 @@ def save_report(data_dir: Path, report: TrendReport) -> None:
 
 
 def load_report(data_dir: Path, week: str) -> TrendReport | None:
-    if not _WEEK_RE.match(week):
+    if not _WEEK_RE.fullmatch(week):
         return None
     path = trends_dir(data_dir, week) / "report.json"
     if not path.exists():
         return None
     try:
         return TrendReport.model_validate_json(path.read_text(encoding="utf-8"))
-    except ValidationError:
+    except (OSError, ValueError):  # ValidationError is a ValueError
         return None
 
 
@@ -59,7 +57,7 @@ def list_weeks(data_dir: Path) -> list[str]:
     root = Path(data_dir) / "trends"
     if not root.is_dir():
         return []
-    weeks = [p.name for p in root.iterdir() if _WEEK_RE.match(p.name) and (p / "report.json").exists()]
+    weeks = [p.name for p in root.iterdir() if _WEEK_RE.fullmatch(p.name) and (p / "report.json").exists()]
     return sorted(weeks, reverse=True)
 
 
@@ -68,7 +66,7 @@ def new_token() -> str:
 
 
 def frame_path(data_dir: Path, week: str, idea_id: str, name: str) -> Path | None:
-    if not (_WEEK_RE.match(week) and _ID_RE.match(idea_id) and _FRAME_RE.match(name)):
+    if not (_WEEK_RE.fullmatch(week) and _ID_RE.fullmatch(idea_id) and _FRAME_RE.fullmatch(name)):
         return None
     path = trends_dir(data_dir, week) / "frames" / idea_id / name
     return path if path.is_file() else None
@@ -79,7 +77,7 @@ def announcement_text(report: TrendReport, base_url: str) -> str:
     top = ", ".join(i.title for i in report.ideas[:3])
     text = (
         f"📊 Haftanın trend raporu hazır: {len(report.ideas)} trend, {k}'i detaylı incelendi. "
-        f"İlk 3: {top}. Link: {base_url}/trends/{report.week}?t={report.token}"
+        f"İlk 3: {top}. Link: {base_url}/trends/{quote(report.week, safe='')}?t={quote(report.token, safe='')}"
     )
     if report.notes:
         text += "\nNot: " + "; ".join(report.notes)
@@ -111,9 +109,13 @@ def _links(idea: TrendIdea) -> list[str]:
 
 
 def _link_html(urls: list[str]) -> str:
-    return " ".join(
-        f'<a href="{escape(u, quote=True)}" rel="noopener noreferrer">{n}</a>' for n, u in enumerate(urls, 1)
-    )
+    out = []
+    for n, u in enumerate(urls, 1):
+        if urlparse(u).scheme.lower() in ("http", "https"):
+            out.append(f'<a href="{escape(u, quote=True)}" rel="noopener noreferrer">{n}</a>')
+        else:
+            out.append(escape(u))  # untrusted scraped data: never a clickable non-http link
+    return " ".join(out)
 
 
 def _parts_html(idea: TrendIdea) -> str:
@@ -128,11 +130,11 @@ def _parts_html(idea: TrendIdea) -> str:
 def _card(idea: TrendIdea, week: str, token: str) -> str:
     a = idea.analysis
     assert a is not None
-    t = escape(token, quote=True)
+    t = quote(token, safe="")
+    base = f"/trends/{quote(week, safe='')}/frames/{quote(idea.id, safe='')}"
     imgs = "".join(
-        f'<img loading="lazy" alt="" onerror="this.remove()" '
-        f'src="/trends/{escape(week)}/frames/{escape(idea.id)}/frame_{i}.jpg?t={t}">'
-        for i in range(FRAMES_SHOWN)
+        f'<img loading="lazy" alt="" src="{escape(base + "/" + quote(name, safe=""), quote=True)}?t={t}">'
+        for name in idea.frame_names
     )
     lang = "evet" if a.audio.language_bound else "hayır"
     fields = [
@@ -177,7 +179,7 @@ def _page(title: str, body: str) -> str:
     )
 
 
-def render_html(report: TrendReport, base_url: str) -> str:
+def render_html(report: TrendReport) -> str:
     analysed = [i for i in report.ideas if i.analysis is not None]
     notes = "".join(f"<li>{escape(n)}</li>" for n in report.notes)
     header = (
@@ -198,7 +200,7 @@ def render_html(report: TrendReport, base_url: str) -> str:
 
 def render_index(reports: list[TrendReport]) -> str:
     items = "".join(
-        f'<li><a href="/trends/{escape(r.week)}?t={escape(r.token, quote=True)}">{escape(r.week)}</a>'
+        f'<li><a href="/trends/{quote(r.week, safe="")}?t={quote(r.token, safe="")}">{escape(r.week)}</a>'
         f" — {len(r.ideas)} trend ({escape(STATUS_LABELS[r.status])})</li>"
         for r in reports
     )
