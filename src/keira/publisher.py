@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 from keira import store
-from keira.compose import ensure_jpeg
+from keira.compose import ensure_jpeg, to_post_teaser
 from keira.config import IG_QUOTA_STOP_RATIO
 from keira.instagram import InstagramError
 from keira.schedule import LA
@@ -21,6 +21,8 @@ T = TypeVar("T")
 TRIES = 3
 RETRY_GAP_S = 10
 MAX_LATE = timedelta(hours=6)
+TEASER_DELAY = timedelta(minutes=10)
+TEASER_TEXT = "new post"
 UNCERTAIN = "uncertain publish, check Instagram"
 BLOCKING_DECISIONS = {"rejected", "regenerate"}
 _PUBLISH_LOCK = threading.Lock()
@@ -241,6 +243,24 @@ def _publish_carousel(
     return True
 
 
+def _add_post_teaser(data_dir: Path, d: date, now_la: datetime, cover_id: str) -> None:
+    """After a post goes live, plan a story announcing it (the post's cover as a card) a few minutes later."""
+    due = now_la + TEASER_DELAY
+    if due.date() != d:
+        return
+    plan = store.load_plan(data_dir, d)
+    cover = next(i for i in plan.items if i.id == cover_id)
+    num = max((_item_num(i.id) for i in plan.items if i.kind == "story"), default=0) + 1
+    teaser = cover.model_copy(update={
+        "id": f"story_{num}", "kind": "story", "la_time": due.time().replace(second=0, microsecond=0),
+        "caption": None, "overlay_text": TEASER_TEXT, "overlay_position": "top",
+    })
+    to_post_teaser(store.item_path(data_dir, d, cover_id, "final"), store.item_path(data_dir, d, teaser.id, "final"), TEASER_TEXT)
+    plan.items.append(teaser)
+    store.save_plan(data_dir, plan)
+    store.mark_item(data_dir, d, teaser.id, "ready", note="post teaser")
+
+
 def _publish_posts(
     d, now_la, plan, *, data_dir, ig, wa, base_url, publish_posts, sleep
 ) -> tuple[list[str], bool]:
@@ -273,15 +293,22 @@ def _publish_posts(
             return [], False
         caption = next(i.caption for i in posts if i.id == "post_1") or ""
         urls = [_url(base_url, fresh[i]["media_token"]) for i in ids]
+        published_post = False
         try:
             if not _publish_carousel(data_dir, ig, d, post_ids, ids, urls, caption, sleep):
                 return [], False
+            published_post = True
         except Exception as e:  # noqa: BLE001
             if any(_fresh(data_dir, d, i).get("publish_state") == "publishing" for i in ids):
                 _fail(data_dir, wa, d, ids, "post", UNCERTAIN)
             else:
                 _fail(data_dir, wa, d, ids, "post", str(e) or type(e).__name__)
             return [], False
+        if published_post:
+            try:
+                _add_post_teaser(data_dir, d, now_la, posts[0].id)
+            except Exception:  # noqa: BLE001
+                log.exception("post teaser story for %s failed", d)
         return ["post_1"], False
     if publish_posts and d < now_la.date() and not first.get("held_reported"):
         for i in ready:
