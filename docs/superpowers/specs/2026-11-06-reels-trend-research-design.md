@@ -40,10 +40,10 @@ Reels, günlük story ve post hattından bağımsız ayrı bir hat. Kei, TikTok 
 
 ## 4. Mimari
 
-Haftalık tarama her pazar 06:00 TR'de (`trend_scan` işi, APScheduler) başlar. Rapor linki aynı gün 12:00 TR'de gönderilir (`trend_report` işi). Aradaki 6 saat, taramanın bitmesi ve gerekirse bir kez yeniden denenmesi için ayrılmıştır. Akış:
+Haftalık tarama her pazar 04:00 TR'de başlar (`trend_scan` işi, APScheduler). Rapor linki aynı gün 10:00 TR'deki sabah onay mesajlarıyla birlikte gönderilir. Aradaki 6 saat, taramanın bitmesi ve gerekirse bir kez yeniden denenmesi için ayrılmıştır. Akış:
 
 ```
-toplama (Apify) → normalize → birleştirme + puanlama → derin inceleme (ilk 18) → rapor (JSON + HTML) → pazar 12:00 TR WhatsApp linki
+toplama (Apify) → normalize → birleştirme + puanlama → derin inceleme (ilk 18) → rapor (JSON + HTML) → pazar 10:00 TR sabah mesajlarıyla link
 ```
 
 ### 4.1 Birimler
@@ -112,13 +112,16 @@ Ek bir sinyal yalnızca yerel dilde sese dayanan trendler için var: Claude anal
 - `GET /trends?t=<token>` geçmiş haftaların arşivini gösterir.
 - Kareler `/trends/<hafta>/frames/...` adresinden aynı token ile sunulur.
 
-**WhatsApp:** Şükrü her pazar 12:00 TR'de (`trend_report` işi) link ve kısa özet gönderir:
+**WhatsApp:** Pazar günleri 10:00 TR'de `morning` işi, günün onay mesajlarının (şablon, özet, butonlar) hemen ardından trend raporunun link ve kısa özetini de gönderir. Böylece kullanıcıya hepsi tek seferde gelir:
 
 > "📊 Haftanın trend raporu hazır: 87 trend, 18'i detaylı incelendi. İlk 3: …. Link: …"
 
-WhatsApp, kullanıcının son 24 saatte yazmadığı durumlarda serbest metin göndermeye izin vermiyor. Pazar sabahı 10:00 TR onay mesajına cevap verildiyse pencere açıktır ve mesaj sorunsuz gider. Gönderim pencere dışı olduğu için reddedilirse duyuru bekletilir ve kullanıcı Şükrü'ye bir sonraki yazdığında hemen gönderilir. Duyuru bir kez yapılır (`announced_at`).
+Ek kurallar:
+- Kullanıcı o sabah erken yazdıysa günün özeti zaten gitmiş olur ve `morning` özeti tekrar göndermez. Trend duyurusu yine 10:00'da tek başına gönderilir.
+- Gönderim WhatsApp'ın 24 saat penceresi dışında kaldığı için reddedilirse duyuru bekletilir. Kullanıcı Şükrü'ye bir sonraki yazdığında hemen gönderilir.
+- Duyuru bir kez yapılır (`announced_at`).
 
-12:00'de rapor hazır değilse:
+10:00'da rapor hazır değilse:
 - Tarama sürüyorsa Şükrü "rapor hâlâ hazırlanıyor" yazar ve rapor bittiğinde linki gönderir.
 - Tarama başarısız olduysa nedenini yazar.
 
@@ -135,7 +138,7 @@ WhatsApp, kullanıcının son 24 saatte yazmadığı durumlarda serbest metin g�
 | Durum | Davranış |
 |---|---|
 | Bir ülkenin veya platformun actor'u başarısız oldu | Rapor yine çıkar, başlıkta "JP verisi alınamadı" gibi bir not olur. |
-| Apify tamamen çöktü veya API anahtarı yok | Aynı gün 09:00 TR'de tek bir yeniden deneme yapılır. O da başarısız olursa 12:00 TR mesajında Şükrü nedenini bildirir. |
+| Apify tamamen çöktü veya API anahtarı yok | Aynı gün 07:00 TR'de tek bir yeniden deneme yapılır. O da başarısız olursa 10:00 TR mesajında Şükrü nedenini bildirir. |
 | Video indirilemedi veya ffmpeg hata verdi | Trend raporda kalır, analiz yalnızca sayılar ve açıklama ile yapılır ya da "inceleme yapılamadı" notu düşülür. |
 | Claude çıktısı şemaya uymadı | Bir kez yeniden denenir, olmazsa "inceleme yapılamadı" notu düşülür. |
 | Aynı hafta için tarama zaten var | Yeniden çalışmaz. Admin uç noktası `force` ile kullanıcı onayıyla tekrar çalıştırılabilir. |
@@ -157,7 +160,7 @@ Testlerde hiçbir gerçek veya ücretli API çağrılmaz. `FakeApify`, `FakeClau
 - `sources`: örnek actor JSON'larından `TrendSignal` üretimi, eksik alanlar.
 - `score`: birleştirme kuralları, ağırlıklar, eksik verinin nötr sayılması, yaşam döngüsü.
 - `scan`: bütçe tahmini limiti aşınca taramanın başlamaması, kısmi hata, aynı haftanın tekrar çalışmaması.
-- `report` ve app: HTML'de tüm trendlerin listelenmesi, token kontrolü, pazar 12:00 TR mesajının tek sefer gönderilmesi, pencere dışında reddedilen duyurunun kullanıcı yazınca gönderilmesi, rapor hazır değilken "hâlâ hazırlanıyor" mesajı.
+- `report` ve app: HTML'de tüm trendlerin listelenmesi, token kontrolü, duyurunun pazar 10:00 TR'de onay mesajlarının ardından tek sefer gönderilmesi (özet daha önce görüldüyse tek başına), pencere dışında reddedilen duyurunun kullanıcı yazınca gönderilmesi, rapor hazır değilken "hâlâ hazırlanıyor" mesajı.
 
 İlk gerçek tarama, uygulama bittikten sonra kullanıcının onayıyla elle tetiklenir. Tahmini maliyeti 5 $'ın altındadır.
 
