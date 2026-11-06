@@ -67,6 +67,7 @@ def test_import_extracts_allowed_members(tmp_path):
         ("days/2026-10-26/plan.json", b"{}", None),
         ("./ledger.jsonl", b"L", None),
         ("life_log.jsonl", b"LL", None),
+        ("pinned/2026-11-08/post.json", b"[]", None),
     ])
     resp = client.post("/admin/import", content=body, headers=AUTH)
     assert resp.status_code == 200
@@ -74,6 +75,7 @@ def test_import_extracts_allowed_members(tmp_path):
     assert (tmp_path / "days" / "2026-10-26" / "plan.json").exists()
     assert (tmp_path / "ledger.jsonl").read_bytes() == b"L"
     assert (tmp_path / "life_log.jsonl").read_bytes() == b"LL"
+    assert (tmp_path / "pinned" / "2026-11-08" / "post.json").read_bytes() == b"[]"
 
 
 def test_import_rejects_unsafe_members_and_extracts_nothing(tmp_path):

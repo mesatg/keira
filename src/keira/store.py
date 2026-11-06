@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from keira.content import DayPlan, WeeklyArc
+from keira.content import DayPlan, PlannedItem, WeeklyArc
 
 
 _STATUS_LOCK = threading.RLock()  # webhook and publish tick share status.json in one process
@@ -129,3 +129,16 @@ def recent_life_log(data_dir: Path, before: date, days: int = 14) -> list[tuple[
     entries = _read_life_log(data_dir)
     recent = [(k, v) for k, v in entries.items() if k < before and (before - k).days <= days]
     return sorted(recent, key=lambda kv: kv[0], reverse=True)
+
+
+def pinned_dir(data_dir: Path, d: date) -> Path:
+    """A hand-made post for LA day d: post.json (feed items) and one final <id>.png per item."""
+    return Path(data_dir) / "pinned" / d.isoformat()
+
+
+def load_pinned_post(data_dir: Path, d: date) -> list[PlannedItem] | None:
+    path = pinned_dir(data_dir, d) / "post.json"
+    if not path.exists():
+        return None
+    items = [PlannedItem.model_validate(x) for x in json.loads(path.read_text(encoding="utf-8"))]
+    return [i for i in items if i.kind == "feed"] or None

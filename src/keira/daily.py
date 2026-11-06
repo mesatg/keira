@@ -1,3 +1,4 @@
+import shutil
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -18,8 +19,10 @@ from keira.store import (
     item_path,
     item_status,
     load_arc,
+    load_pinned_post,
     load_plan,
     mark_item,
+    pinned_dir,
     recent_life_log,
     save_arc,
     save_plan,
@@ -119,6 +122,23 @@ def _produce(item, d, today, *, fal, claude, settings, character, lora, guard) -
     return "failed", last
 
 
+def apply_pinned_post(data_dir: Path, d: date, plan: DayPlan, pinned: list[PlannedItem]) -> DayPlan:
+    """Make the hand-made post the day's post: it replaces any planned post items, its photos are ready as-is."""
+    statuses = item_status(data_dir, d)
+    for item in pinned:
+        if statuses.get(item.id, {}).get("note") == "pinned":
+            continue
+        final = item_path(data_dir, d, item.id, "final")
+        final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(pinned_dir(data_dir, d) / f"{item.id}.png", final)
+        item_path(data_dir, d, item.id, "jpeg").unlink(missing_ok=True)  # stale jpeg of a planned post
+        mark_item(data_dir, d, item.id, "ready", note="pinned")
+    if [i for i in plan.items if i.kind == "feed"] != pinned:
+        plan = plan.model_copy(update={"items": [i for i in plan.items if i.kind != "feed"] + list(pinned)})
+        save_plan(data_dir, plan)
+    return plan
+
+
 def run_day(
     d: date, *, fal, claude, settings, character, lora, guard: BudgetGuard, today: date | None = None,
     note: str | None = None,
@@ -131,13 +151,17 @@ def run_day(
         ensure_can_plan(guard, today, PLAN_WEEK_ESTIMATE, "plan_week")
         arc = plan_week(claude, character, ws, recent_life_log(data_dir, ws))
         save_arc(data_dir, arc)
+    pinned = load_pinned_post(data_dir, d)
     plan = load_plan(data_dir, d)
     if plan is None:
         ensure_can_plan(guard, today, PLAN_DAY_ESTIMATE, "plan_day")
         plan = plan_day(
-            claude, character, d, arc, recent_life_log(data_dir, d), la_forecast(d), note=note
+            claude, character, d, arc, recent_life_log(data_dir, d), la_forecast(d), note=note,
+            pinned_post=pinned is not None,
         )
         save_plan(data_dir, plan)
+    if pinned is not None:
+        plan = apply_pinned_post(data_dir, d, plan, pinned)
 
     report = DayReport(date=d, manual_tasks=list(plan.manual_tasks))
     statuses = item_status(data_dir, d)

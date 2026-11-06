@@ -198,3 +198,14 @@ def test_ensure_media_tokens_only_for_ready_items_and_stable(tmp_path):
     assert "media_token" not in st["story_2"]
     publisher.ensure_media_tokens(tmp_path, D)
     assert store.item_status(tmp_path, D)["story_1"]["media_token"] == token
+
+
+def test_post_publishes_at_its_own_time(tmp_path):
+    make_day(tmp_path, posts=2, stories=(time(8),))
+    plan = store.load_plan(tmp_path, D)
+    plan.items = [i.model_copy(update={"la_time": time(10)}) if i.kind == "feed" else i for i in plan.items]
+    store.save_plan(tmp_path, plan)
+    approval.apply_decision(tmp_path, D, None, "approved")
+    ig, wa = FakeInstagram(), FakeWhatsApp()
+    assert tick(at(9, 59), tmp_path, ig, wa, publish_posts=True) == ["story_1"]
+    assert tick(at(10, 0), tmp_path, ig, wa, publish_posts=True) == ["post_1"]

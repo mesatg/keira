@@ -20,7 +20,7 @@ from keira.whatsapp import parse_webhook, verify_signature
 
 log = logging.getLogger(__name__)
 
-IMPORT_DIRS = {"arcs", "days"}
+IMPORT_DIRS = {"arcs", "days", "pinned"}
 IMPORT_FILES = {"ledger.jsonl", "life_log.jsonl"}
 MAX_BODY = 300 * 1024 * 1024
 MAX_MEMBER = 50 * 1024 * 1024
@@ -44,7 +44,7 @@ parties.</p>
 
 
 def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
-    """Safe relative path of a tar member, or ValueError. Only arcs/, days/ and two ledgers pass."""
+    """Safe relative path of a tar member, or ValueError. Only arcs/, days/, pinned/ and two ledgers pass."""
     raw = member.name
     if not (member.isfile() or member.isdir()):
         raise ValueError(f"unsupported member type: {raw}")

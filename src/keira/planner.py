@@ -144,11 +144,12 @@ def plan_day(
     recent_log: list[tuple[date, str]],
     weather: str | None,
     note: str | None = None,
+    pinned_post: bool = False,
 ) -> DayPlan:
     if d.weekday() >= len(arc.beats):
         raise ClaudeError(f"invalid arc: no beat for {WEEKDAYS[d.weekday()]} ({len(arc.beats)} beats)")
     beat = arc.beats[d.weekday()]
-    post_day = d.weekday() == arc.post_day
+    post_day = d.weekday() == arc.post_day and not pinned_post  # a pinned post is the day's post
     reels_day = d.weekday() in arc.reels_days
     slots = "; ".join(f"{n} {a:%H:%M}-{b:%H:%M}" for n, (a, b) in STORY_SLOTS.items())
     content = (

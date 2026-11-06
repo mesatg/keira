@@ -12,7 +12,7 @@ from keira import store
 from keira.compose import ensure_jpeg
 from keira.config import IG_QUOTA_STOP_RATIO
 from keira.instagram import InstagramError
-from keira.schedule import FEED_TIME, LA
+from keira.schedule import LA
 from keira.whatsapp import WhatsAppError
 
 log = logging.getLogger(__name__)
@@ -259,7 +259,7 @@ def _publish_posts(
     first = status.get("post_1", {})
     approved = first.get("status") == "ready" and first.get("decision") == "approved"
     if publish_posts and approved:
-        if now_la < datetime.combine(d, FEED_TIME, tzinfo=LA):
+        if now_la < datetime.combine(d, posts[0].la_time, tzinfo=LA):
             return [], False
         ids = _carousel_ids(data_dir, d, post_ids)
         if len(ids) < 2:

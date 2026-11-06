@@ -338,3 +338,42 @@ def test_overlay_position_reaches_compose(tmp_path, env, monkeypatch):
     seed(tmp_path, plan)
     go(env, FakeClaude([ok()]), FakeGateway([render_result()]), tmp_path)
     assert seen == [("top", "shaky")]
+
+
+def _pin(tmp_path, d=MON):
+    pin = tmp_path / "pinned" / d.isoformat()
+    pin.mkdir(parents=True)
+    posts = [
+        PlannedItem(id="post_1", kind="feed", la_time=time(10), scene=scene(), caption="dump 🎃 #virtualcreator"),
+        PlannedItem(id="post_2", kind="feed", la_time=time(10),
+                    scene=scene().model_copy(update={"keira_visible": False})),
+    ]
+    (pin / "post.json").write_text(json.dumps([p.model_dump(mode="json") for p in posts]), encoding="utf-8")
+    for p, color in zip(posts, ("red", "blue")):
+        Image.new("RGB", (1080, 1350), color).save(pin / f"{p.id}.png", format="PNG")
+    return posts
+
+
+def test_pinned_post_joins_the_day_without_rendering(tmp_path, env):
+    _pin(tmp_path)
+    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
+    fal = FakeGateway([render_result()] * 5)
+    report = go(env, claude, fal, tmp_path)
+    assert "post day: no" in claude.calls[1]["content"]
+    assert len(fal.calls) == 5  # stories only
+    plan = load_plan(tmp_path, MON)
+    feeds = [i for i in plan.items if i.kind == "feed"]
+    assert [f.id for f in feeds] == ["post_1", "post_2"] and feeds[0].la_time == time(10)
+    st = item_status(tmp_path, MON)
+    assert st["post_1"]["status"] == "ready" and st["post_1"]["note"] == "pinned"
+    items = tmp_path / "days" / "2026-10-26" / "items"
+    assert Image.open(items / "post_2.png").getpixel((0, 0)) == (0, 0, 255)
+    assert "post_1" in report.ready and "post_2" in report.ready
+
+
+def test_pinned_post_replaces_posts_of_an_existing_plan(tmp_path, env):
+    seed(tmp_path, make_plan())
+    _pin(tmp_path)
+    go(env, FakeClaude([ok()] * 5), FakeGateway([render_result()] * 5), tmp_path)
+    plan = load_plan(tmp_path, MON)
+    assert [i.id for i in plan.items if i.kind == "feed"] == ["post_1", "post_2"]
