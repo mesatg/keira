@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 
 from keira.trends.models import SampleVideo, TrendSignal
@@ -88,11 +89,17 @@ def test_platform_scores():
 
 
 def test_growth_lifecycle_thresholds():
-    cases = [(0.5, "rising", 25), (0.0, "peak", 12.5), (-0.3, "declining", 5), (None, "unknown", 12.5)]
-    for g, life, pts in cases:
+    for g, life, pts in [(0.5, "rising", 25), (0.0, "peak", 12.5), (-0.3, "declining", 5)]:
         idea = build_ideas([sig(growth=g)], ig_available=True)[0]
         assert idea.lifecycle == life
-        assert (idea.score_parts["growth"] if g is not None else 12.5) == pts or g is None
+        assert idea.score_parts["growth"] == pts
+
+
+def test_growth_none_is_unknown_and_neutral():
+    idea = build_ideas([sig(growth=None)], ig_available=True)[0]
+    assert idea.lifecycle == "unknown"
+    assert idea.score_parts["growth"] is None
+    assert idea.score == round(4.2 + 0 + 12.5 + 12.5, 1)
 
 
 def test_growth_uses_median_of_non_none():
@@ -139,3 +146,53 @@ def test_title_is_most_common_ties_first_seen():
     assert ideas[0].title == "A"
     ideas = build_ideas([sig(title="B", country="US"), sig(title="A", country="DE")], ig_available=True)
     assert ideas[0].title == "B"
+
+
+def _snd(key, title, platform="tiktok", country="US"):
+    return sig(key=key, kind="sound", title=title, platform=platform,
+               country=country if platform == "tiktok" else None)
+
+
+def test_same_platform_sounds_with_equal_title_stay_separate():
+    assert len(build_ideas([_snd("sound:1", "Hit", country="US"), _snd("sound:2", "Hit", country="DE")],
+                           ig_available=True)) == 2
+
+
+def test_cross_platform_specific_title_merges():
+    ideas = build_ideas([_snd("sound:1", "Hit"), _snd("sound:i1", "hit", "instagram")], ig_available=True)
+    assert len(ideas) == 1
+
+
+def test_generic_original_sounds_never_title_merge():
+    ideas = build_ideas([_snd("sound:1", "original sound"), _snd("sound:2", "original sound", country="DE")],
+                        ig_available=True)
+    assert len(ideas) == 2
+    ideas = build_ideas([_snd("sound:1", "original sound"), _snd("sound:i1", "original audio", "instagram")],
+                        ig_available=True)
+    assert len(ideas) == 2
+    ideas = build_ideas([_snd("sound:1", "original sound"), _snd("sound:i1", "original sound", "instagram")],
+                        ig_available=True)
+    assert len(ideas) == 2
+
+
+def test_non_ascii_ids_differ_and_are_order_stable():
+    a, b = sig(key="한국"), sig(key="日本")
+    fwd = {i.title: i.id for i in build_ideas([a, b], ig_available=True)}
+    rev = {i.title: i.id for i in build_ideas([b, a], ig_available=True)}
+    assert fwd == rev
+    assert fwd["한국"] != fwd["日本"]
+
+
+def test_merged_accent_ids_are_order_independent():
+    a = sig(key="#été", country="FR")
+    b = sig(key="ete", country="DE")
+    assert build_ideas([a, b], ig_available=True)[0].id == build_ideas([b, a], ig_available=True)[0].id
+
+
+def test_long_video_urls_with_shared_prefix_get_distinct_ids():
+    base = "https://www.tiktok.com/@someone/video/" + "1" * 40
+    ideas = build_ideas([sig(key=base + "1", kind="video"), sig(key=base + "2", kind="video")],
+                        ig_available=True)
+    ids = [i.id for i in ideas]
+    assert len(set(ids)) == 2
+    assert all(re.fullmatch(r"[a-z0-9-]{1,60}", i) for i in ids)

@@ -12,29 +12,37 @@ from keira.trends.sources import normalize_key
 _ID_MAX = 60
 
 
-def _make_id(kind: str, key: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{kind}-{key}".lower()).strip("-")
-    if len(slug) <= _ID_MAX:
-        return slug
-    digest = hashlib.sha1(f"{kind}-{key}".encode("utf-8")).hexdigest()[:8]
-    return f"{slug[:_ID_MAX - 9].rstrip('-')}-{digest}"
+def _norm(group: list[TrendSignal]) -> str:
+    return min(normalize_key(s.key) for s in group)
+
+
+def _make_id(kind: str, nkey: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", nkey).strip("-")
+    base = f"{kind}-{slug}" if slug else kind
+    if slug == nkey and len(base) <= _ID_MAX:
+        return base
+    digest = hashlib.sha1(f"{kind}:{nkey}".encode("utf-8")).hexdigest()[:8]
+    return f"{base[:_ID_MAX - 9].rstrip('-')}-{digest}"
 
 
 def _group(signals: list[TrendSignal]) -> list[list[TrendSignal]]:
-    """Group by (kind, key); sounds also join groups with an equal normalized title."""
+    """Group by (kind, key). Sounds also join a group of another platform with an
+    equal normalized title, except generic "original ..." titles."""
     groups: dict[tuple[str, str], list[TrendSignal]] = {}
     sound_titles: dict[str, tuple[str, str]] = {}
     for s in signals:
         if s.kind == "hashtag":
             gk = (s.kind, normalize_key(s.key))
-        elif s.kind == "sound":
-            gk = (s.kind, s.key)
-            title_key = normalize_key(s.title)
-            if gk not in groups and title_key in sound_titles:
-                gk = sound_titles[title_key]
-            sound_titles.setdefault(title_key, gk)
         else:
             gk = (s.kind, s.key)
+        if s.kind == "sound" and gk not in groups:
+            title_key = normalize_key(s.title)
+            if not title_key.startswith("original"):
+                target = sound_titles.get(title_key)
+                if target is not None and s.platform not in {x.platform for x in groups[target]}:
+                    gk = target
+                else:
+                    sound_titles.setdefault(title_key, gk)
         groups.setdefault(gk, []).append(s)
     return list(groups.values())
 
@@ -90,7 +98,7 @@ def _build(group: list[TrendSignal], *, ig_available: bool) -> TrendIdea:
     title = next(s.title for s in group if titles[s.title] == best)
 
     return TrendIdea(
-        id=_make_id(first.kind, first.key),
+        id=_make_id(first.kind, _norm(group)),
         title=title,
         kind=first.kind,
         signals=group,
@@ -98,16 +106,18 @@ def _build(group: list[TrendSignal], *, ig_available: bool) -> TrendIdea:
         regions=regions,
         platforms=platforms,
         score=round(spread + platform + growth + engage, 1),
-        score_parts={"spread": spread, "platform": platform,
-                     "growth": growth_part, "engagement": engage_part},
+        score_parts={"spread": round(spread, 1), "platform": platform,
+                     "growth": growth_part,
+                     "engagement": None if engage_part is None else round(engage_part, 1)},
         lifecycle=lifecycle,
     )
 
 
 def build_ideas(signals: list[TrendSignal], *, ig_available: bool) -> list[TrendIdea]:
-    ideas = [_build(g, ig_available=ig_available) for g in _group(signals)]
+    groups = sorted(_group(signals), key=lambda g: (g[0].kind, _norm(g)))
+    ideas = [_build(g, ig_available=ig_available) for g in groups]
     seen: set[str] = set()
-    for idea in ideas:  # keep ids unique even if distinct keys slugify alike
+    for idea in ideas:  # groups are sorted, so collision suffixes are order-independent
         base, n = idea.id, 2
         while idea.id in seen:
             suffix = f"-{n}"
