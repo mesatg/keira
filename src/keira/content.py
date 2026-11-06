@@ -75,6 +75,23 @@ MOTION_RE = re.compile(r"\b(gym|workout|working out|pilates|walk\w*|run|runs|run
 COMPANY_WORDS = ("friend", "party", "crowd", "concert", "date night", "group")
 
 
+def _by_number(feeds: list[PlannedItem]) -> list[PlannedItem]:
+    return sorted(feeds, key=lambda f: int(f.id.split("_")[1]) if f.id.split("_")[-1].isdigit() else 0)
+
+
+def _post_order(feeds: list[PlannedItem]) -> list[bool]:
+    """Expected keira_visible per post slot: Keira first, then alternate while both kinds remain."""
+    kei = sum(f.scene.keira_visible for f in feeds)
+    other = len(feeds) - kei
+    order, last = [], False
+    for _ in feeds:
+        take = (not last) if kei and other else bool(kei)
+        order.append(take)
+        kei, other = (kei - 1, other) if take else (kei, other - 1)
+        last = take
+    return order
+
+
 def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
     """Return human-readable rule violations (empty list = valid)."""
     errors: list[str] = []
@@ -151,6 +168,12 @@ def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
             errors.append("post day needs post_1 (it carries the caption)")
     elif feeds:
         errors.append("post items not allowed on a non-post day")
+
+    if feeds and _post_order(feeds) != [f.scene.keira_visible for f in _by_number(feeds)]:
+        errors.append(
+            "post photos must alternate: one with Keira, one without, starting with Keira, "
+            "until one kind runs out"
+        )
 
     for f in feeds:
         first = f.id == "post_1"

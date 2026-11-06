@@ -243,3 +243,9 @@ def test_system_prompt_names_her_school_friends():
     assert "Chloe" in c.persona["friends"] and "Mina" in c.persona["friends"]
     assert c.persona["friends"] in s
     assert "same look every time" in s
+
+
+def test_system_prompt_has_post_order_rule():
+    s = build_system_prompt(load_character())
+    assert "alternate with photos without her" in s
+    assert "most eye-catching (post_1) to the most ordinary" in s

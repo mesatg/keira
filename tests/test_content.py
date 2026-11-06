@@ -266,3 +266,19 @@ def test_motion_blur_needs_movement():
     p = plan(TUESDAY, stories(), 0)
     _with_capture(0, "shaky", expression="mid-laugh")(p)
     assert validate_day_plan(p, post_day=False) == []
+
+
+def _dump(visible: str) -> DayPlan:
+    """visible: 'K' shows Keira, 'P' does not, in post order."""
+    feeds = [
+        feed(i + 1).model_copy(update={"scene": SCENE if v == "K" else POV_SCENE})
+        for i, v in enumerate(visible)
+    ]
+    return DayPlan(date=MONDAY, arc_beat="beat", items=stories() + feeds, manual_tasks=[], life_log_entry="log")
+
+
+def test_post_dump_alternates_keira_and_no_keira():
+    for ok in ("KPK", "KPKP", "KPKPKP", "KPKKK", "KPKPPP", "KKK"):
+        assert validate_day_plan(_dump(ok), post_day=True) == [], ok
+    for bad in ("KKPP", "KPPK", "KKPKP", "KPPKK"):
+        assert has(validate_day_plan(_dump(bad), post_day=True), "alternate"), bad
