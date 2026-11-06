@@ -22,6 +22,7 @@ PERSONA
 - Personality: {p['personality']}
 - Niche: {p['niche']}
 - Content pillars: {p['content_pillars']}
+- Friends: {p['friends']} When a friend appears, name her in the setting and describe her with the same look every time (hair, eyes, skin), so she reads as the same person across photos.
 - Transparency: her bio says "{p['transparency']}". She may joke about being virtual when it comes up naturally.
 - Boundaries: {p['boundaries']}
 

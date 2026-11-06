@@ -235,3 +235,11 @@ def test_system_prompt_food_gestures_and_selfie_wording():
 def test_system_prompt_keeps_most_photos_sharp():
     s = build_system_prompt(load_character())
     assert "most photos are sharp" in s and "At most one non-clean story a day" in s
+
+
+def test_system_prompt_names_her_school_friends():
+    c = load_character()
+    s = build_system_prompt(c)
+    assert "Chloe" in c.persona["friends"] and "Mina" in c.persona["friends"]
+    assert c.persona["friends"] in s
+    assert "same look every time" in s
