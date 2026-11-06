@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -117,6 +118,17 @@ class InstagramGateway:
             return int(entry["quota_usage"]), int(entry["config"]["quota_total"])
         except (KeyError, IndexError, TypeError, ValueError):
             raise InstagramError("Unexpected content_publishing_limit response") from None
+
+    def live_stories(self) -> list[tuple[str, datetime]]:
+        """(id, publish time) of the account's stories that are live now, posted by any app."""
+        body = self._request("GET", self._versioned(f"{self._user_id}/stories"), params={"fields": "id,timestamp"})
+        try:
+            return [
+                (str(m["id"]), datetime.strptime(m["timestamp"], "%Y-%m-%dT%H:%M:%S%z"))
+                for m in body.get("data", [])
+            ]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise InstagramError("Unexpected stories response") from None
 
     def media_insights(self, media_id: str, metrics: tuple[str, ...]) -> dict[str, int]:
         body = self._request(

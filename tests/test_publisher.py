@@ -211,13 +211,41 @@ def test_post_publishes_at_its_own_time(tmp_path):
     assert tick(at(10, 0), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
 
 
-def test_sukru_reminds_to_share_the_new_post_to_story(tmp_path):
+
+SHARED = "Post paylaşıldı, hikayeyi paylaşabilirsiniz efendim"
+NUDGE = "hâlâ hikayede yok"
+
+
+def _posted_day(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(9, 0), tmp_path, ig, wa, publish_posts=True)
-    assert not any("Hikayene ekle" in a[0] for a in alerts(wa))
+    return ig, wa
+
+
+def test_sukru_says_the_post_is_up_once(tmp_path):
+    ig, wa = _posted_day(tmp_path)
+    assert not any(SHARED in a[0] for a in alerts(wa))
     assert tick(at(12, 3), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
-    assert sum("Hikayene ekle" in a[0] for a in alerts(wa)) == 1
+    assert sum(SHARED in a[0] for a in alerts(wa)) == 1
     tick(at(12, 10), tmp_path, ig, wa, publish_posts=True)
-    assert sum("Hikayene ekle" in a[0] for a in alerts(wa)) == 1
+    assert sum(SHARED in a[0] for a in alerts(wa)) == 1
+
+
+def test_sukru_nudges_once_when_no_story_after_30_minutes(tmp_path):
+    ig, wa = _posted_day(tmp_path)
+    tick(at(12, 3), tmp_path, ig, wa, publish_posts=True)
+    tick(at(12, 32), tmp_path, ig, wa, publish_posts=True)
+    assert not any(NUDGE in a[0] for a in alerts(wa))
+    tick(at(12, 33), tmp_path, ig, wa, publish_posts=True)
+    tick(at(12, 50), tmp_path, ig, wa, publish_posts=True)
+    assert sum(NUDGE in a[0] for a in alerts(wa)) == 1
+
+
+def test_no_nudge_when_she_shared_it_to_story(tmp_path):
+    ig, wa = _posted_day(tmp_path)
+    tick(at(12, 3), tmp_path, ig, wa, publish_posts=True)
+    ig.stories = [("own", at(8, 0)), ("reshare", at(12, 10))]
+    tick(at(12, 40), tmp_path, ig, wa, publish_posts=True)
+    assert not any(NUDGE in a[0] for a in alerts(wa))

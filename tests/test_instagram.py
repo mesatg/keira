@@ -234,3 +234,13 @@ def test_falls_back_to_env_token_without_file(tmp_path):
     seen = []
     _token_gateway(tmp_path, seen).create_story("https://x/y")
     assert seen == ["ENV-TOKEN"]
+
+
+def test_live_stories():
+    def handler(request):
+        assert request.url.path == "/v24.0/42/stories"
+        assert request.url.params["fields"] == "id,timestamp"
+        return httpx.Response(200, json={"data": [{"id": "9", "timestamp": "2026-11-08T18:10:00+0000"}]})
+
+    (sid, ts), = make(handler).live_stories()
+    assert sid == "9" and ts.isoformat() == "2026-11-08T18:10:00+00:00"

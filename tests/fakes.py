@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -70,6 +71,7 @@ class FakeInstagram:
         self.fail_on = dict(fail_on or {})
         self.status_sequence = list(status_sequence or ["FINISHED"])
         self.usage = usage
+        self.stories: list[tuple[str, datetime]] = []  # (id, timestamp) of live stories
         self.calls: list[tuple[str, tuple, dict]] = []
         self._n = 0
 
@@ -108,6 +110,10 @@ class FakeInstagram:
     def publishing_usage(self) -> tuple[int, int]:
         self._record("publishing_usage")
         return self.usage
+
+    def live_stories(self) -> list[tuple[str, datetime]]:
+        self._record("live_stories")
+        return list(self.stories)
 
     def refresh_token(self) -> tuple[str, int]:
         self._record("refresh_token")

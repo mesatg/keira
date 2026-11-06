@@ -21,10 +21,9 @@ T = TypeVar("T")
 TRIES = 3
 RETRY_GAP_S = 10
 MAX_LATE = timedelta(hours=6)
-POST_SHARE_REMINDER = (
-    "📸 Post yayında! Story'de duyurmak için: Instagram'da postun altındaki ✈️ simgesine bas, "
-    "'Hikayene ekle'yi seç ve paylaş."
-)
+POST_SHARED = "📸 Post paylaşıldı, hikayeyi paylaşabilirsiniz efendim."
+SHARE_NUDGE = "⏰ Efendim, post hâlâ hikayede yok."
+SHARE_NUDGE_AFTER = timedelta(minutes=30)
 UNCERTAIN = "uncertain publish, check Instagram"
 BLOCKING_DECISIONS = {"rejected", "regenerate"}
 _PUBLISH_LOCK = threading.Lock()
@@ -245,6 +244,29 @@ def _publish_carousel(
     return True
 
 
+def _nudge_story_share(d: date, now_la: datetime, plan, *, data_dir: Path, ig, wa) -> None:
+    """30 minutes after Şükrü said the post is up, nudge once if no new story went live since."""
+    feeds = sorted((i for i in plan.items if i.kind == "feed"), key=lambda i: _item_num(i.id))
+    if not feeds:
+        return
+    entry = _fresh(data_dir, d, feeds[0].id)
+    asked = entry.get("share_asked_at")
+    if not asked or entry.get("share_nudge"):
+        return
+    asked_at = datetime.fromisoformat(asked)
+    if now_la - asked_at < SHARE_NUDGE_AFTER:
+        return
+    ours = {e.get("published_id") for e in store.item_status(data_dir, d).values()}
+    try:
+        shared = any(sid not in ours and ts >= asked_at for sid, ts in ig.live_stories())
+    except InstagramError as e:
+        log.warning("story check failed: %s", e)
+        shared = False  # cannot tell: nudge anyway, a reminder too many is harmless
+    store.update_item(data_dir, d, feeds[0].id, share_nudge="shared" if shared else "sent")
+    if not shared:
+        _alert(wa, SHARE_NUDGE)
+
+
 def _publish_posts(
     d, now_la, plan, *, data_dir, ig, wa, base_url, publish_posts, sleep
 ) -> tuple[list[str], bool]:
@@ -280,7 +302,8 @@ def _publish_posts(
         try:
             if not _publish_carousel(data_dir, ig, d, post_ids, ids, urls, caption, sleep):
                 return [], False
-            _alert(wa, POST_SHARE_REMINDER)
+            store.update_item(data_dir, d, posts[0].id, share_asked_at=now_la.isoformat())
+            _alert(wa, POST_SHARED)
         except Exception as e:  # noqa: BLE001
             if any(_fresh(data_dir, d, i).get("publish_state") == "publishing" for i in ids):
                 _fail(data_dir, wa, d, ids, "post", UNCERTAIN)
@@ -312,6 +335,10 @@ def _publish_day(d: date, now_la: datetime, *, data_dir, ig, wa, base_url, publi
         feed = [i.id for i in plan.items if i.kind == "feed"]
         _fail(data_dir, wa, d, feed, "post", str(e) or type(e).__name__)
         return published, False
+    try:
+        _nudge_story_share(d, now_la, plan, data_dir=data_dir, ig=ig, wa=wa)
+    except Exception:  # noqa: BLE001
+        log.exception("story share nudge for %s failed", d)
     return published + more, blocked
 
 
