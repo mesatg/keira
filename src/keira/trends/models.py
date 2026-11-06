@@ -26,7 +26,7 @@ class TrendSignal(BaseModel):
     comments: int | None
     shares: int | None
     posts_7d: int | None
-    growth_7d: float | None
+    growth_7d: float | None  # fraction: 0.2 = +20 %
     sample_videos: list[SampleVideo]
     seen_at: datetime
 

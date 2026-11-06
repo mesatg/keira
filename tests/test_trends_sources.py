@@ -26,7 +26,7 @@ def test_tiktok_hashtag_fixture_maps_fields():
     [s] = from_tiktok_trends([load("tiktok_hashtag.json")], "US", NOW)
     assert (s.platform, s.kind, s.country, s.key) == ("tiktok", "hashtag", "US", "example")
     assert s.title == "#example"
-    assert (s.views, s.posts_7d, s.growth_7d) == (100000000, 50000, 5.0)
+    assert (s.views, s.posts_7d, s.growth_7d) == (100000000, 50000, 0.05)
     assert s.likes is None and s.sample_videos == [] and s.seen_at == NOW
 
 
@@ -51,6 +51,13 @@ def test_tiktok_missing_fields_are_none():
     [s] = from_tiktok_trends([item], "DE", NOW)
     assert s.key == "bare"
     assert s.views is None and s.posts_7d is None and s.growth_7d is None
+
+
+def test_tiktok_non_weekly_period_drops_posts_and_growth():
+    item = {**load("tiktok_hashtag.json"), "period": 30}
+    [s] = from_tiktok_trends([item], "US", NOW)
+    assert s.views == 100000000
+    assert s.posts_7d is None and s.growth_7d is None
 
 
 def test_tiktok_empty_country_run_is_no_data():
@@ -85,6 +92,12 @@ def test_instagram_groups_reels_under_hashtag():
     assert s.likes == 289 * 3 and s.shares == 17 * 3
     assert s.sample_videos[0].download_url.endswith("example.mp4")
     assert s.sample_videos[2].download_url is None
+
+
+def test_instagram_duplicate_urls_counted_once():
+    reel = load("ig_reel.json")
+    [s] = from_instagram([reel, dict(reel)], "ootd", NOW)
+    assert len(s.sample_videos) == 1 and s.views == 2133
 
 
 def test_instagram_no_reels_is_no_data():

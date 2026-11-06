@@ -65,13 +65,17 @@ def _tiktok_signal(item: dict, country: str, now: datetime) -> TrendSignal | Non
         key = normalize_key(title)
         if not key:
             return None
+        period = item.get("period")
+        weekly = period is None or period == 7
+        momentum = _float(item.get("momentumPct"))
         fields.update(
             kind="hashtag",
             key=key,
             title=title,
             views=_int(item.get("videoViews")),
-            posts_7d=_int(item.get("publishedVideoCount")),
-            growth_7d=_float(item.get("momentumPct")),
+            posts_7d=_int(item.get("publishedVideoCount")) if weekly else None,
+            # momentumPct is a percentage; growth_7d is a fraction (0.05 = +5 %)
+            growth_7d=momentum / 100 if weekly and momentum is not None else None,
         )
     elif kind == "sound":
         sound_id = item.get("soundId")
@@ -137,11 +141,13 @@ def from_tiktok_samples(items: list[dict]) -> list[SampleVideo]:
 
 def from_instagram(items: list[dict], hashtag: str, now: datetime) -> list[TrendSignal]:
     videos = []
+    seen_urls: set[str] = set()
     for item in items:
         try:
             url = _text(item.get("url"))
-            if not url:
+            if not url or url in seen_urls:
                 continue
+            seen_urls.add(url)
             views = _int(item.get("videoPlayCount"))
             if views is None:
                 views = _int(item.get("igPlayCount"))
