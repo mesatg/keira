@@ -57,11 +57,6 @@ def _image_block(path: Path) -> dict:
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
 
 
-def _image_block(path: Path) -> dict:
-    data = base64.standard_b64encode(path.read_bytes()).decode("ascii")
-    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
-
-
 def _num(n: int | None) -> str:
     return "n/a" if n is None else str(n)
 
