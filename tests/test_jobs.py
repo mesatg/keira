@@ -10,7 +10,7 @@ from daydata import D, make_day
 from fakes import FakeInstagram, FakeWhatsApp
 from fastapi.testclient import TestClient
 
-from keira import jobs, store
+from keira import approval, jobs, store
 from keira.app import create_app
 from keira.config import Settings
 from keira.instagram import InstagramError
