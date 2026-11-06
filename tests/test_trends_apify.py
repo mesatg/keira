@@ -7,7 +7,7 @@ from keira.budget import HARD_STOP_KINDS
 from keira.config import Settings
 from keira.trends.apify import ApifyError, ApifyGateway
 
-ACTOR = "automation-lab/tiktok-creative-center-scraper"
+ACTOR = "automation-lab/tiktok-trends-scraper"
 
 
 def _gateway(tmp_path, handler):
@@ -122,3 +122,14 @@ def test_missing_token_raises(tmp_path):
 
 def test_trend_kinds_hard_stop():
     assert {"trends", "trends_analysis", "trends_transcribe"} <= HARD_STOP_KINDS
+
+
+def test_trend_config_consistent():
+    from keira import config
+
+    assert config.APIFY_ACTORS["tiktok_trends"] == ACTOR
+    assert config.APIFY_RUN_START_USD >= 0
+    assert set(config.APIFY_UNIT_USD) == set(config.APIFY_ACTORS)
+    # The actor takes 2-letter country codes, so no TREND_COUNTRY_LABELS map is needed.
+    assert all(len(c) == 2 for c in config.TREND_COUNTRIES)
+    assert not hasattr(config, "TREND_COUNTRY_LABELS")

@@ -68,7 +68,7 @@ TREND_WEEKLY_LIMIT_USD = 5.0
 
 APIFY_BASE = "https://api.apify.com/v2"
 APIFY_ACTORS = {
-    "tiktok_trends": "automation-lab/tiktok-creative-center-scraper",
+    "tiktok_trends": "automation-lab/tiktok-trends-scraper",
     "tiktok_videos": "clockworks/tiktok-scraper",
     "ig_hashtag": "apify/instagram-hashtag-scraper",
 }
@@ -80,10 +80,14 @@ APIFY_LIMITS = {
     "samples_per_idea": 3,
 }
 # USD per result, Free-plan rates, read 2026-11-06 from
-# https://apify.com/automation-lab/tiktok-creative-center-scraper (0.0031043 per row + 0.005 start),
-# https://apify.com/clockworks/tiktok-scraper (store headline from 1.70/1000; Free tier rounded up),
+# https://apify.com/automation-lab/tiktok-trends-scraper (Free 0.015/item now; from 2026-11-21 0.0062
+# Explore / 0.002 Creative Center rows; current higher rate kept as the conservative estimate),
+# https://apify.com/clockworks/tiktok-scraper (only the headline "from 1.70/1000" is readable and the
+# /pricing page gave no per-tier figure; 0.003 is a conservative guess above it),
 # https://apify.com/apify/instagram-hashtag-scraper (Free plan 2.60/1000).
-APIFY_UNIT_USD = {"tiktok_trends": 0.0032, "tiktok_videos": 0.003, "ig_hashtag": 0.0026}
+APIFY_UNIT_USD = {"tiktok_trends": 0.015, "tiktok_videos": 0.003, "ig_hashtag": 0.0026}
+# Per-run start fee of the tiktok_trends actor (automation-lab/tiktok-trends-scraper, 2026-11-06).
+APIFY_RUN_START_USD = 0.05
 
 
 class Settings(BaseSettings):
