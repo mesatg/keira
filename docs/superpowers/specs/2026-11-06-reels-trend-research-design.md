@@ -40,10 +40,10 @@ Reels, günlük story ve post hattından bağımsız ayrı bir hat. Kei, TikTok 
 
 ## 4. Mimari
 
-Haftalık tarama her pazartesi 05:00 LA'de (`trend_scan` işi, APScheduler) çalışır. Akış:
+Haftalık tarama her pazar 06:00 TR'de (`trend_scan` işi, APScheduler) başlar. Rapor linki aynı gün 12:00 TR'de gönderilir (`trend_report` işi). Aradaki 6 saat, taramanın bitmesi ve gerekirse bir kez yeniden denenmesi için ayrılmıştır. Akış:
 
 ```
-toplama (Apify) → normalize → birleştirme + puanlama → derin inceleme (ilk 15–20) → rapor (JSON + HTML) → morning mesajında link
+toplama (Apify) → normalize → birleştirme + puanlama → derin inceleme (ilk 18) → rapor (JSON + HTML) → pazar 12:00 TR WhatsApp linki
 ```
 
 ### 4.1 Birimler
@@ -112,11 +112,15 @@ Ek bir sinyal yalnızca yerel dilde sese dayanan trendler için var: Claude anal
 - `GET /trends?t=<token>` geçmiş haftaların arşivini gösterir.
 - Kareler `/trends/<hafta>/frames/...` adresinden aynı token ile sunulur.
 
-**WhatsApp:** Rapor hazır olduğunda link ve kısa özet o günün `morning` mesajına eklenir:
+**WhatsApp:** Şükrü her pazar 12:00 TR'de (`trend_report` işi) link ve kısa özet gönderir:
 
 > "📊 Haftanın trend raporu hazır: 87 trend, 18'i detaylı incelendi. İlk 3: …. Link: …"
 
-Bunun iki nedeni var: 24 saatlik mesaj penceresi için ayrı bir onaylı şablona gerek kalmaz, ve kullanıcıya fazladan bildirim gitmez. Rapor morning mesajından sonra biterse ertesi günün morning mesajına eklenir. Duyuru bir kez yapılır (`announced_at`).
+WhatsApp, kullanıcının son 24 saatte yazmadığı durumlarda serbest metin göndermeye izin vermiyor. Pazar sabahı 10:00 TR onay mesajına cevap verildiyse pencere açıktır ve mesaj sorunsuz gider. Gönderim pencere dışı olduğu için reddedilirse duyuru bekletilir ve kullanıcı Şükrü'ye bir sonraki yazdığında hemen gönderilir. Duyuru bir kez yapılır (`announced_at`).
+
+12:00'de rapor hazır değilse:
+- Tarama sürüyorsa Şükrü "rapor hâlâ hazırlanıyor" yazar ve rapor bittiğinde linki gönderir.
+- Tarama başarısız olduysa nedenini yazar.
 
 ## 8. Bütçe
 
@@ -131,7 +135,7 @@ Bunun iki nedeni var: 24 saatlik mesaj penceresi için ayrı bir onaylı şablon
 | Durum | Davranış |
 |---|---|
 | Bir ülkenin veya platformun actor'u başarısız oldu | Rapor yine çıkar, başlıkta "JP verisi alınamadı" gibi bir not olur. |
-| Apify tamamen çöktü veya API anahtarı yok | Rapor çıkmaz, Şükrü haber verir, ertesi gün aynı saatte tek bir yeniden deneme yapılır. |
+| Apify tamamen çöktü veya API anahtarı yok | Aynı gün 09:00 TR'de tek bir yeniden deneme yapılır. O da başarısız olursa 12:00 TR mesajında Şükrü nedenini bildirir. |
 | Video indirilemedi veya ffmpeg hata verdi | Trend raporda kalır, analiz yalnızca sayılar ve açıklama ile yapılır ya da "inceleme yapılamadı" notu düşülür. |
 | Claude çıktısı şemaya uymadı | Bir kez yeniden denenir, olmazsa "inceleme yapılamadı" notu düşülür. |
 | Aynı hafta için tarama zaten var | Yeniden çalışmaz. Admin uç noktası `force` ile kullanıcı onayıyla tekrar çalıştırılabilir. |
@@ -153,7 +157,7 @@ Testlerde hiçbir gerçek veya ücretli API çağrılmaz. `FakeApify`, `FakeClau
 - `sources`: örnek actor JSON'larından `TrendSignal` üretimi, eksik alanlar.
 - `score`: birleştirme kuralları, ağırlıklar, eksik verinin nötr sayılması, yaşam döngüsü.
 - `scan`: bütçe tahmini limiti aşınca taramanın başlamaması, kısmi hata, aynı haftanın tekrar çalışmaması.
-- `report` ve app: HTML'de tüm trendlerin listelenmesi, token kontrolü, morning mesajına tek seferlik link eklenmesi.
+- `report` ve app: HTML'de tüm trendlerin listelenmesi, token kontrolü, pazar 12:00 TR mesajının tek sefer gönderilmesi, pencere dışında reddedilen duyurunun kullanıcı yazınca gönderilmesi, rapor hazır değilken "hâlâ hazırlanıyor" mesajı.
 
 İlk gerçek tarama, uygulama bittikten sonra kullanıcının onayıyla elle tetiklenir. Tahmini maliyeti 5 $'ın altındadır.
 
