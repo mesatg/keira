@@ -115,7 +115,7 @@ def test_analyze_caps_frames_at_15(tmp_path):
     analyze_idea(_idea(), [_sample(frames=_frames(tmp_path, 10)), _sample(frames=_frames(tmp_path, 10))], claude, "p")
     images = [b for b in claude.calls[0]["content"] if b["type"] == "image"]
     assert len(images) == 15
-    assert base64.standard_b64decode(images[14]["source"]["data"]) == b"jpg\x0e"
+    assert base64.standard_b64decode(images[14]["source"]["data"]) == b"jpg\x04"
 
 
 def test_analyze_retries_once_then_raises(tmp_path):
