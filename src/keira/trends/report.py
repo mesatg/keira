@@ -108,10 +108,17 @@ def _links(idea: TrendIdea) -> list[str]:
     return seen
 
 
+def _is_http(url: str) -> bool:
+    try:
+        return urlparse(url).scheme.lower() in ("http", "https")
+    except ValueError:  # malformed scraped URL, e.g. "http://[bad"
+        return False
+
+
 def _link_html(urls: list[str]) -> str:
     out = []
     for n, u in enumerate(urls, 1):
-        if urlparse(u).scheme.lower() in ("http", "https"):
+        if _is_http(u):
             out.append(f'<a href="{escape(u, quote=True)}" rel="noopener noreferrer">{n}</a>')
         else:
             out.append(escape(u))  # untrusted scraped data: never a clickable non-http link

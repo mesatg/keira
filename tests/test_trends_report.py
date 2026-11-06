@@ -91,6 +91,14 @@ def test_html_non_http_links_not_clickable():
     assert "javascript:alert(1)" in html
 
 
+def test_malformed_url_does_not_crash():
+    idea = _idea(1, analysed=True)
+    idea.signals[0].sample_videos[0].url = "http://[bad"
+    html = render_html(_report([idea]))
+    assert 'href="http://[bad' not in html
+    assert "http://[bad" in html
+
+
 def test_token_and_week_are_url_encoded():
     rep = _report([_idea(1, analysed=True)]).model_copy(update={"token": "a&b c"})
     idea = rep.ideas[0]
