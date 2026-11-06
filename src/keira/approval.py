@@ -213,6 +213,22 @@ def decision_status_text(data_dir: Path, d: date) -> str | None:
     return "\n".join(["Kararların kayıtlı:", *lines, footer]).strip()
 
 
+SUMMARY_SEEN = "summary_seen"
+
+
+def summary_seen(data_dir: Path, d: date) -> bool:
+    """The user already asked for (and got) the day's summary, or already decided on something."""
+    if (store.day_dir(data_dir, d) / SUMMARY_SEEN).exists():
+        return True
+    return any(e.get("decision") for e in store.item_status(data_dir, d).values())
+
+
+def _mark_summary_seen(data_dir: Path, d: date) -> None:
+    day = store.day_dir(data_dir, d)
+    if day.is_dir():
+        (day / SUMMARY_SEEN).touch()
+
+
 def resend_summary(data_dir: Path, wa, d: date) -> None:
     """Free-form messages only work inside the 24h window a user message opens: answer with today's summary.
 
@@ -223,6 +239,7 @@ def resend_summary(data_dir: Path, wa, d: date) -> None:
         _reply(wa, status)
         return
     _reply(wa, summary_text(data_dir, d))
+    _mark_summary_seen(data_dir, d)
     if _ready_ids(data_dir, d):
         try:
             wa.send_buttons("Onay", approval_buttons(d))

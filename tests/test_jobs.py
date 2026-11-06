@@ -341,3 +341,16 @@ def test_admin_status_needs_token_and_hides_media_tokens(tmp_path):
     body = r.json()
     assert body["status"]["story_1"] == {"status": "ready"} and body["scheduler"] is None
     assert client.get("/admin/status/nope", headers={"Authorization": "Bearer adm"}).status_code == 400
+
+
+def test_morning_skipped_after_early_summary_or_decision(tmp_path):
+    make_day(tmp_path, D, posts=0)
+    write_summary(tmp_path)
+    approval.resend_summary(tmp_path, FakeWhatsApp(), D)
+    wa = FakeWhatsApp()
+    jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
+    assert wa.sent == []
+    (store.day_dir(tmp_path, D) / approval.SUMMARY_SEEN).unlink()
+    approval.apply_decision(tmp_path, D, "story_1", "approved")
+    jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
+    assert wa.sent == []

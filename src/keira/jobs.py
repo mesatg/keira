@@ -98,6 +98,8 @@ def produce(settings: Settings, now_utc: datetime, *, run_day: Callable[[date], 
 def morning(settings: Settings, wa, now_utc: datetime) -> None:
     d = user_day(now_utc)
     data_dir = settings.data_dir
+    if approval.summary_seen(data_dir, d):
+        return  # the user woke up early and already has the day: no second "good morning"
     summary = _summary(data_dir, d)
     if not _ready_items(data_dir, d):
         _safe("failure summary", lambda: wa.send_text(summary))
