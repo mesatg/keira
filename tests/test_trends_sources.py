@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from keira.trends.sources import (
@@ -10,7 +10,7 @@ from keira.trends.sources import (
 )
 
 FIX = Path(__file__).parent / "fixtures" / "trends"
-NOW = datetime(2026, 11, 8, 1, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 8, 1, 0, tzinfo=UTC)
 
 
 def load(name):
@@ -34,6 +34,20 @@ def test_tiktok_sound_key_uses_sound_id():
     [s] = from_tiktok_trends([load("tiktok_sound.json")], "US", NOW)
     assert s.kind == "sound"
     assert s.key == "sound:7000000000000000000"
+
+
+def test_tiktok_sound_example_video_becomes_sample():
+    [s] = from_tiktok_trends([load("tiktok_sound.json")], "US", NOW)
+    [v] = s.sample_videos
+    assert v.url == "https://www.tiktok.com/@user/video/7000000000000000001"
+    assert v.download_url is None and v.views is None
+
+
+def test_tiktok_sound_without_example_has_no_samples():
+    item = load("tiktok_sound.json")
+    del item["exampleVideoUrl"]
+    [s] = from_tiktok_trends([item], "US", NOW)
+    assert s.sample_videos == []
     assert s.title == "Track Title"
 
 

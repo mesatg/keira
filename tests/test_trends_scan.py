@@ -19,6 +19,7 @@ from keira.trends.models import (
     TrendReport,
 )
 from keira.trends.report import load_report, save_report, trends_dir
+from keira.trends.score import _make_id
 
 WEEK = "2026-11-08"
 KINDS = ("hashtag", "sound", "video")
@@ -80,7 +81,7 @@ def _responses(n_tags: int = 3) -> dict:
 @pytest.fixture(autouse=True)
 def cheap_prices(monkeypatch):
     """Today's real prices put the estimate over 5 $; most tests need a scan that starts."""
-    monkeypatch.setattr(scan, "APIFY_UNIT_USD", {"tiktok_trends": 0.0001, "tiktok_videos": 0.0001, "ig_hashtag": 0.0001})
+    monkeypatch.setattr(scan, "APIFY_UNIT_USD", {"tiktok_trends": 0.0001, "tiktok_videos": 0.0001, "tiktok_video_download": 0.0001, "ig_hashtag": 0.0001})
     monkeypatch.setattr(scan, "APIFY_RUN_START_USD", 0.001)
 
 
@@ -158,7 +159,7 @@ def test_full_scan_writes_done_report(tmp_path):
     top = report.ideas[0]
     sample_call = by_label[f"samples:{top.id}"]
     assert sample_call["actor"] == "clockworks/tiktok-scraper"
-    assert sample_call["run_input"] == {"hashtags": [top.signals[0].key], "resultsPerPage": 3, "shouldDownloadVideos": True}
+    assert sample_call["run_input"] == {"hashtags": [top.title.lstrip("#")], "resultsPerPage": 3, "shouldDownloadVideos": True}
 
     root = trends_dir(tmp_path, WEEK)
     assert json.loads((root / "raw" / "tiktok_US_hashtag.json").read_text(encoding="utf-8"))[0]["name"] == "#tag0"
@@ -206,7 +207,7 @@ def test_ig_down_keeps_report_with_neutral_platform(tmp_path):
 
 
 def test_estimate_over_limit_makes_no_calls(tmp_path, monkeypatch):
-    monkeypatch.setattr(scan, "APIFY_UNIT_USD", {"tiktok_trends": 1.0, "tiktok_videos": 1.0, "ig_hashtag": 1.0})
+    monkeypatch.setattr(scan, "APIFY_UNIT_USD", {"tiktok_trends": 1.0, "tiktok_videos": 1.0, "tiktok_video_download": 1.0, "ig_hashtag": 1.0})
     apify = _apify(tmp_path)
     report, _ = _run(tmp_path, apify)
 
@@ -217,17 +218,17 @@ def test_estimate_over_limit_makes_no_calls(tmp_path, monkeypatch):
 
 
 def test_estimate_uses_current_constants(tmp_path, monkeypatch):
-    # Undo the cheap_prices fixture: today's config values give 16.02 $
-    # (TikTok rows 9.75 + IG 0.78 + samples 0.162 + Claude 1.44 + transcripts 0.54 + 67 run starts 3.35).
+    # Undo the cheap_prices fixture: today's config values give 16.13 $ (TikTok rows 9.75 + IG 0.78
+    # + 54 samples x (0.003 + 0.002 download) 0.27 + Claude 1.44 + transcripts 0.54 + 67 run starts 3.35).
     from keira import config
 
     monkeypatch.setattr(scan, "APIFY_UNIT_USD", config.APIFY_UNIT_USD)
     monkeypatch.setattr(scan, "APIFY_RUN_START_USD", config.APIFY_RUN_START_USD)
-    assert scan.estimate_usd() == pytest.approx(16.022)
+    assert scan.estimate_usd() == pytest.approx(16.13)
     apify = _apify(tmp_path)
     report, _ = _run(tmp_path, apify)
     assert apify.calls == []
-    assert report.failure == "tahmini maliyet 16.02 $ haftalık 5 $ limitini aşıyor"
+    assert report.failure == "tahmini maliyet 16.13 $ haftalık 5 $ limitini aşıyor"
 
 
 def test_cheap_estimate_lets_scan_start(tmp_path):
@@ -318,18 +319,21 @@ class LedgerClaude(FakeClaude):
 
 
 def test_budget_stops_analysis_midway(tmp_path):
-    claude = LedgerClaude(tmp_path / "ledger.jsonl", usd=1.5)
+    claude = LedgerClaude(tmp_path / "ledger.jsonl", usd=1.45)
     report, _ = _run(tmp_path, _apify(tmp_path, _responses(6)), claude=claude)
 
-    # collection 0.49 $; each idea ~1.51 $ -> after 3 ideas 5.02 $, the 4th would exceed 5 $
+    # collection 0.49 $; each idea 1.46 $ -> 4.87 $ after 3 ideas. The per-idea reserve
+    # (0.001 start + 3 x 0.0002 samples + 3 x 0.01 transcripts + 2 x 0.08 = 0.1916 $) stops the 4th;
+    # reserving only ANALYSIS_EST_USD (4.87 + 0.08 = 4.95 $) would have analysed it.
+    assert scan.idea_reserve_usd(report.ideas[3]) == pytest.approx(0.1916)
     assert report.status == "partial"
     assert report.notes == ["bütçe limiti: 3 trend incelendi"]
     assert len(claude.calls) == 3
     assert sum(1 for i in report.ideas if i.analysis is not None) == 3
-    assert report.spent_usd == pytest.approx(0.49 + 3 * 1.51)
+    assert report.spent_usd == pytest.approx(0.49 + 3 * 1.46)
 
 
-def test_analysis_failure_marks_idea_and_continues(tmp_path, monkeypatch):
+def test_analysis_failure_marks_idea_and_continues(tmp_path):
     claude = FakeClaude([ClaudeError("bad"), ClaudeError("bad again"), _analysis(), _analysis()])
     report, _ = _run(tmp_path, _apify(tmp_path), claude=claude)
 
@@ -385,3 +389,200 @@ def test_analyze_one_uses_existing_download_urls(tmp_path):
     assert idea.analysis is not None and len(claude.calls) == 1
     assert idea.frame_names == [f"frame_{k}.jpg" for k in range(10)]
     assert sorted(p.name for p in (trends_dir(tmp_path, WEEK) / "frames" / idea.id).iterdir()) == sorted(idea.frame_names)
+
+
+def _tiktok_only(items_by_cc: dict[str, dict[str, list[dict]]]) -> dict:
+    """Responses with every label empty except the given per-country, per-kind items."""
+    responses: dict = {}
+    for cc in TREND_COUNTRIES:
+        for kind in KINDS:
+            responses[f"tiktok:{cc}:{kind}"] = items_by_cc.get(cc, {}).get(kind, [])
+    for tag in TREND_IG_HASHTAGS:
+        responses[f"ig:{tag}"] = []
+    return responses
+
+
+def test_accented_hashtag_samples_use_display_title(tmp_path):
+    responses = _tiktok_only({"FR": {"hashtag": [_hashtag("Été", "FR", 1000)]}})
+    responses["samples:hashtag-ete"] = [_sample(1)]
+    apify = _apify(tmp_path, responses)
+    report, _ = _run(tmp_path, apify)
+
+    [call] = [c for c in apify.calls if c["label"] == "samples:hashtag-ete"]
+    assert call["run_input"]["hashtags"] == ["Été"]
+    assert report.ideas[0].analysis is not None
+
+
+def _sound(cc: str, example: str | None) -> dict:
+    item = {"type": "sound", "name": "Track Title", "countryCode": cc, "period": 7, "soundId": "777"}
+    if example:
+        item["exampleVideoUrl"] = example
+    return item
+
+
+def test_sound_samples_fetched_by_example_video_url(tmp_path):
+    url = "https://www.tiktok.com/@u/video/42"
+    responses = _tiktok_only({"US": {"sound": [_sound("US", url)]}})
+    responses[f"samples:{_make_id('sound', 'sound:777')}"] = [_sample(1)]
+    apify = _apify(tmp_path, responses)
+    report, _ = _run(tmp_path, apify)
+
+    [call] = [c for c in apify.calls if c["label"].startswith("samples:")]
+    assert call["run_input"] == {"postURLs": [url], "resultsPerPage": 3, "shouldDownloadVideos": True}
+    assert report.ideas[0].analysis is not None
+
+
+def test_sound_without_video_url_is_skipped_without_paid_call(tmp_path):
+    apify = _apify(tmp_path, _tiktok_only({"US": {"sound": [_sound("US", None)]}}))
+    report, claude = _run(tmp_path, apify)
+
+    assert not any(c["label"].startswith("samples:") for c in apify.calls)
+    assert claude.calls == []
+    [idea] = report.ideas
+    assert idea.analysis is None and idea.analysis_note == "örnek video bulunamadı"
+
+
+def test_retry_budget_counts_the_whole_week(tmp_path):
+    # two days back: the 3 $ is on another LA day, so only the weekly limit binds
+    first_start = _now() - timedelta(days=2)
+    save_report(
+        tmp_path,
+        TrendReport(
+            week=WEEK, token="tok", status="failed", started_at=first_start, finished_at=None,
+            attempts=1, notes=[], ideas=[], spent_usd=3.0, failure="x",
+        ),
+    )
+    _ledger(tmp_path, [{"ts": (first_start + timedelta(minutes=5)).isoformat(), "kind": "trends", "usd": 3.0}])
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+
+    assert apify.calls[0]["max_usd"] == pytest.approx(2.0)
+    assert report.week_started_at == first_start
+    assert report.started_at > first_start
+
+
+def test_week_started_at_set_on_first_attempt_and_kept_on_force(tmp_path):
+    now = _now()
+    first, _ = _run(tmp_path, _apify(tmp_path), now=now)
+    assert first.week_started_at == now
+    second, _ = _run(tmp_path, _apify(tmp_path), force=True, now=now + timedelta(seconds=1))
+    assert second.week_started_at == now
+
+
+def test_forced_rerun_refused_keeps_good_report(tmp_path, monkeypatch):
+    apify = _apify(tmp_path)
+    first, _ = _run(tmp_path, apify)
+    n = len(apify.calls)
+    expensive = {"tiktok_trends": 1.0, "tiktok_videos": 1.0, "tiktok_video_download": 1.0, "ig_hashtag": 1.0}
+    monkeypatch.setattr(scan, "APIFY_UNIT_USD", expensive)
+    second, _ = _run(tmp_path, apify, force=True)
+
+    assert len(apify.calls) == n
+    assert second.status == "done" and second.ideas == first.ideas and second.attempts == first.attempts
+    assert second.notes[-1].startswith("yeniden tarama yapılmadı: tahmini maliyet ")
+    assert load_report(tmp_path, WEEK) == second
+
+
+def test_forced_rerun_daily_cap_keeps_good_report(tmp_path):
+    first, _ = _run(tmp_path, _apify(tmp_path))
+    _ledger(tmp_path, [{"ts": _now().isoformat(), "service": "fal", "kind": "video", "usd": 4.9}])
+    apify = _apify(tmp_path)
+    second, _ = _run(tmp_path, apify, force=True)
+
+    assert apify.calls == []
+    assert second.ideas == first.ideas
+    assert second.notes == ["yeniden tarama yapılmadı: günlük/aylık bütçe limiti"]
+
+
+def test_forced_rerun_crash_restores_good_report(tmp_path, monkeypatch):
+    first, _ = _run(tmp_path, _apify(tmp_path))
+
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(scan, "build_ideas", boom)
+    second, _ = _run(tmp_path, _apify(tmp_path), force=True)
+
+    assert second.status == "done" and second.ideas == first.ideas
+    assert second.notes == ["yeniden tarama başarısız: KeyError"]
+    assert load_report(tmp_path, WEEK) == second
+
+
+def test_forced_rerun_without_tiktok_restores_good_report(tmp_path):
+    first, _ = _run(tmp_path, _apify(tmp_path))
+    responses = _responses()
+    for cc in TREND_COUNTRIES:
+        for kind in KINDS:
+            responses[f"tiktok:{cc}:{kind}"] = ApifyError("boom")
+    second, _ = _run(tmp_path, _apify(tmp_path, responses), force=True)
+
+    assert second.ideas == first.ideas
+    assert second.notes == ["yeniden tarama başarısız: Apify verisi alınamadı"]
+
+
+def test_forced_rerun_carries_announcement_state(tmp_path):
+    first, _ = _run(tmp_path, _apify(tmp_path))
+    first.announced_at = _now()
+    first.announce_pending = True
+    save_report(tmp_path, first)
+    second, _ = _run(tmp_path, _apify(tmp_path), force=True)
+
+    assert second.attempts == 2
+    assert second.announced_at == first.announced_at and second.announce_pending is True
+
+
+def test_file_error_marks_idea_and_continues(tmp_path, monkeypatch):
+    def missing_frames(video: Path, out_dir: Path, n: int = 5) -> list[Path]:
+        return [out_dir / "frame_0.jpg"]  # never written: moving it raises FileNotFoundError
+
+    monkeypatch.setattr(scan, "extract_frames", missing_frames)
+    report, claude = _run(tmp_path, _apify(tmp_path))
+
+    assert report.status == "done"
+    assert claude.calls == []
+    assert all(i.analysis_note == "inceleme yapılamadı" for i in report.ideas)
+
+
+def test_persona_failure_fails_before_paid_calls(tmp_path, monkeypatch):
+    def broken() -> str:
+        raise FileNotFoundError("character/keira.yaml")
+
+    monkeypatch.setattr(scan, "persona_text", broken)
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+
+    assert apify.calls == []
+    assert report.status == "failed" and report.failure == "FileNotFoundError"
+
+
+def _running_report(tmp_path, *, age: timedelta, attempts: int) -> None:
+    save_report(
+        tmp_path,
+        TrendReport(
+            week=WEEK, token="tok", status="running", started_at=_now() - age, finished_at=None,
+            attempts=attempts, notes=[], ideas=[], spent_usd=0.0,
+        ),
+    )
+
+
+def test_fresh_running_report_is_left_alone(tmp_path):
+    _running_report(tmp_path, age=timedelta(minutes=30), attempts=1)
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    assert apify.calls == [] and report.status == "running"
+
+
+def test_stale_running_report_counts_as_failed_attempt(tmp_path):
+    _running_report(tmp_path, age=timedelta(hours=4), attempts=1)
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    assert apify.calls and report.status == "done" and report.attempts == 2
+
+
+def test_stale_running_report_after_two_attempts_stops(tmp_path):
+    _running_report(tmp_path, age=timedelta(hours=4), attempts=2)
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    assert apify.calls == []
+    assert report.status == "failed" and report.attempts == 2
+    assert load_report(tmp_path, WEEK).status == "failed"

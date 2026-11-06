@@ -169,7 +169,7 @@ class FakeApify:
 
     def run_actor(self, actor: str, run_input: dict, *, max_usd: float, label: str) -> list[dict]:
         self.calls.append({"actor": actor, "run_input": run_input, "max_usd": max_usd, "label": label})
-        result = self.responses.get(label, [])
+        result = self.responses[label]  # KeyError: the test forgot a label
         if isinstance(result, Exception):
             raise result
         if self.ledger_path is not None:

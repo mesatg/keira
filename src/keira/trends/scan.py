@@ -1,7 +1,7 @@
 """Weekly trend scan: collect from Apify, score, analyse the top ideas, all within the weekly budget."""
 import json
 import shutil
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from keira.claude_gateway import ClaudeError
@@ -30,9 +30,17 @@ SCAN_FAILED_NOTE = "⚠️ Bu haftanın trend taraması başarısız: {reason}"
 ANALYSIS_EST_USD = 0.08
 TREND_KINDS = {"trends", "trends_analysis", "trends_transcribe"}
 ANALYSIS_FAILED = "inceleme yapılamadı"
+NO_SAMPLES = "örnek video bulunamadı"
 FRAMES_PER_SAMPLE = 5
+# A "running" report older than this was left by a crashed process: it counts as a failed attempt.
+STALE_RUNNING = timedelta(hours=3)
 # trend type -> APIFY_LIMITS key for its maxResults
 TIKTOK_KINDS = {"hashtag": "tiktok_hashtags", "sound": "tiktok_sounds", "video": "tiktok_videos"}
+
+
+def _sample_unit_usd() -> float:
+    """One sample video: its result row plus the download add-on."""
+    return APIFY_UNIT_USD["tiktok_videos"] + APIFY_UNIT_USD["tiktok_video_download"]
 
 
 def estimate_usd() -> float:
@@ -42,11 +50,18 @@ def estimate_usd() -> float:
     return (
         rows * APIFY_UNIT_USD["tiktok_trends"]
         + APIFY_LIMITS["ig_per_hashtag"] * len(TREND_IG_HASHTAGS) * APIFY_UNIT_USD["ig_hashtag"]
-        + samples * APIFY_UNIT_USD["tiktok_videos"]
+        + samples * _sample_unit_usd()
         + TREND_ANALYZE_TOP * ANALYSIS_EST_USD
         + samples * PRICES_USD["trends_transcribe"]
         + runs * APIFY_RUN_START_USD
     )
+
+
+def idea_reserve_usd(idea: TrendIdea) -> float:
+    """Budget kept free before analysing one idea (worst case, with a margin on Claude)."""
+    n = APIFY_LIMITS["samples_per_idea"]
+    fetch = 0.0 if _downloadable(idea) else APIFY_RUN_START_USD + n * _sample_unit_usd()
+    return fetch + n * PRICES_USD["trends_transcribe"] + 2 * ANALYSIS_EST_USD
 
 
 def _ledger_path(data_dir: Path) -> Path:
@@ -73,8 +88,12 @@ def trend_spend(ledger_path: Path, since: datetime) -> float:
     return total
 
 
-def _remaining(data_dir: Path, since: datetime) -> float:
-    return TREND_WEEKLY_LIMIT_USD - trend_spend(_ledger_path(data_dir), since)
+def _week_since(report: TrendReport) -> datetime:
+    return report.week_started_at or report.started_at
+
+
+def _week_spend(data_dir: Path, report: TrendReport) -> float:
+    return trend_spend(_ledger_path(data_dir), _week_since(report))
 
 
 def _save_raw(data_dir: Path, week: str, label: str, items: list[dict]) -> None:
@@ -84,8 +103,8 @@ def _save_raw(data_dir: Path, week: str, label: str, items: list[dict]) -> None:
 
 
 def _run(apify, data_dir: Path, report: TrendReport, actor_key: str, run_input: dict, label: str) -> list[dict]:
-    """One Apify run capped at the remaining weekly budget; raises ApifyError when none is left."""
-    max_usd = _remaining(data_dir, report.started_at)
+    """One Apify run capped at the week's remaining budget; raises ApifyError when none is left."""
+    max_usd = TREND_WEEKLY_LIMIT_USD - _week_spend(data_dir, report)
     if max_usd <= 0:
         raise ApifyError("weekly trend budget used up")
     items = apify.run_actor(APIFY_ACTORS[actor_key], run_input, max_usd=max_usd, label=label)
@@ -93,16 +112,23 @@ def _run(apify, data_dir: Path, report: TrendReport, actor_key: str, run_input: 
     return items
 
 
-def _sample_input(idea: TrendIdea) -> dict:
+def _sample_input(idea: TrendIdea) -> dict | None:
+    """clockworks input for this idea's samples, or None when there is nothing to fetch by."""
     n = APIFY_LIMITS["samples_per_idea"]
-    run_input: dict
     if idea.kind == "hashtag":
-        run_input = {"hashtags": [idea.signals[0].key]}
-    elif idea.kind == "video":
-        urls = list(dict.fromkeys(v.url for s in idea.signals for v in s.sample_videos))
+        tiktok = [s for s in idea.signals if s.platform == "tiktok" and s.kind == "hashtag"]
+        signal = (tiktok or idea.signals)[0]
+        tag = signal.title.strip().lstrip("#").strip()  # display title keeps accents ("Été")
+        if not tag:
+            return None
+        run_input: dict = {"hashtags": [tag]}
+    else:  # sounds and videos: fetch by the TikTok video URLs the trends actor gave
+        urls = list(
+            dict.fromkeys(v.url for s in idea.signals if s.platform == "tiktok" for v in s.sample_videos)
+        )
+        if not urls:
+            return None
         run_input = {"postURLs": urls[:n]}
-    else:  # sound: the sample actor has no sound input, search by its title
-        run_input = {"searchQueries": [idea.title]}
     return {**run_input, "resultsPerPage": n, "shouldDownloadVideos": True}
 
 
@@ -128,14 +154,19 @@ def analyze_one(
     persona: str | None = None,
 ) -> None:
     """Samples, frames, transcripts and analysis for one idea, in place.
-    Any Apify, media or Claude failure leaves analysis_note = "inceleme yapılamadı"."""
+    Any Apify, media, file or Claude failure leaves analysis_note = "inceleme yapılamadı"."""
     week_dir = trends_dir(data_dir, report.week)
     tmp = week_dir / "tmp" / idea.id
     frames_dir = week_dir / "frames" / idea.id
     try:
         samples = _downloadable(idea)
         if not samples:
-            items = _run(apify, data_dir, report, "tiktok_videos", _sample_input(idea), f"samples:{idea.id}")
+            run_input = _sample_input(idea)
+            if run_input is None:
+                idea.analysis = None
+                idea.analysis_note = NO_SAMPLES
+                return
+            items = _run(apify, data_dir, report, "tiktok_videos", run_input, f"samples:{idea.id}")
             fetched = [v for v in from_tiktok_samples(items) if v.download_url]
             samples = fetched[: APIFY_LIMITS["samples_per_idea"]]
 
@@ -165,7 +196,7 @@ def analyze_one(
             raise MediaError("no usable sample video")
         idea.analysis = analyze_idea(idea, analysed, claude, persona if persona is not None else persona_text())
         idea.analysis_note = None
-    except (ApifyError, MediaError, ClaudeError):
+    except (ApifyError, MediaError, ClaudeError, OSError):
         idea.analysis = None
         idea.analysis_note = ANALYSIS_FAILED
     finally:
@@ -214,6 +245,22 @@ def _finish(report: TrendReport, data_dir: Path, status: str, failure: str | Non
     return report
 
 
+def _keep(good: TrendReport, data_dir: Path, note: str) -> TrendReport:
+    """A forced rerun did not produce a report: keep the previous good one, with a note."""
+    good.notes.append(note)
+    save_report(data_dir, good)
+    return good
+
+
+def _refusal(now_utc: datetime, guard) -> str | None:
+    estimate = estimate_usd()
+    if estimate > TREND_WEEKLY_LIMIT_USD:
+        return f"tahmini maliyet {estimate:.2f} $ haftalık {TREND_WEEKLY_LIMIT_USD:g} $ limitini aşıyor"
+    if not guard.can_spend(now_utc.astimezone(LA).date(), estimate, "trends"):
+        return "günlük/aylık bütçe limiti"
+    return None
+
+
 def scan_week(
     week: str,
     now_utc: datetime,
@@ -227,48 +274,59 @@ def scan_week(
 ) -> TrendReport:
     existing = load_report(data_dir, week)
     if existing is not None and not force:
+        if existing.status == "running":
+            if now_utc - existing.started_at <= STALE_RUNNING:
+                return existing  # another scan is in progress
+            existing.status, existing.failure = "failed", "tarama yarıda kaldı"
+            if existing.attempts >= 2:
+                save_report(data_dir, existing)
+                return existing
         if existing.status in ("done", "partial"):
             return existing
         if existing.status == "failed" and existing.attempts >= 2:
             return existing
+    good = existing if existing is not None and existing.status in ("done", "partial") else None
+
+    refusal = _refusal(now_utc, guard)
+    if refusal is not None and good is not None:
+        return _keep(good, data_dir, f"yeniden tarama yapılmadı: {refusal}")
 
     report = TrendReport(
         week=week,
         token=existing.token if existing is not None else new_token(),
         status="running",
         started_at=now_utc,
+        week_started_at=_week_since(existing) if existing is not None else now_utc,
         finished_at=None,
         attempts=(existing.attempts if existing is not None else 0) + 1,
         notes=[],
         ideas=[],
         spent_usd=0.0,
+        announced_at=good.announced_at if good is not None else None,
+        announce_pending=good.announce_pending if good is not None else False,
     )
-
-    estimate = estimate_usd()
-    if estimate > TREND_WEEKLY_LIMIT_USD:
-        return _finish(
-            report, data_dir, "failed",
-            f"tahmini maliyet {estimate:.2f} $ haftalık {TREND_WEEKLY_LIMIT_USD:g} $ limitini aşıyor",
-        )
-    if not guard.can_spend(now_utc.astimezone(LA).date(), estimate, "trends"):
-        return _finish(report, data_dir, "failed", "günlük/aylık bütçe limiti")
+    if refusal is not None:
+        return _finish(report, data_dir, "failed", refusal)
 
     save_report(data_dir, report)
     try:
+        persona = persona_text()  # before any paid call
         signals, tiktok_ok, ig_available = _collect(report, data_dir, apify, now_utc)
         if not tiktok_ok:
+            if good is not None:
+                return _keep(good, data_dir, "yeniden tarama başarısız: Apify verisi alınamadı")
             return _finish(report, data_dir, "failed", "Apify verisi alınamadı")
         report.ideas = build_ideas(signals, ig_available=ig_available)
         save_report(data_dir, report)
 
-        persona = persona_text() if report.ideas else ""
-        ledger = _ledger_path(data_dir)
         for k, idea in enumerate(report.ideas[:TREND_ANALYZE_TOP]):
-            if trend_spend(ledger, report.started_at) + ANALYSIS_EST_USD > TREND_WEEKLY_LIMIT_USD:
+            if _week_spend(data_dir, report) + idea_reserve_usd(idea) > TREND_WEEKLY_LIMIT_USD:
                 report.notes.append(f"bütçe limiti: {k} trend incelendi")
                 break
             analyze_one(report, idea, data_dir=data_dir, apify=apify, claude=claude, fal=fal, persona=persona)
             save_report(data_dir, report)
         return _finish(report, data_dir, "partial" if report.notes else "done")
     except Exception as e:  # noqa: BLE001 - any surprise ends as a saved failed report
+        if good is not None:
+            return _keep(good, data_dir, f"yeniden tarama başarısız: {type(e).__name__}")
         return _finish(report, data_dir, "failed", type(e).__name__)

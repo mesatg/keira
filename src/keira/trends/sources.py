@@ -82,6 +82,12 @@ def _tiktok_signal(item: dict, country: str, now: datetime) -> TrendSignal | Non
         if sound_id in (None, ""):
             return None
         fields.update(kind="sound", key=f"sound:{sound_id}", title=title)
+        # exampleVideoUrl is a video using the sound; it seeds the sample fetch (postURLs)
+        example = _text(item.get("exampleVideoUrl"))
+        if example:
+            fields["sample_videos"] = [
+                SampleVideo(url=example, download_url=None, views=None, likes=None, comments=None, shares=None)
+            ]
     elif kind == "video":
         video = _tiktok_video(item)
         if video is None:

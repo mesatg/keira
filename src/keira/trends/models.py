@@ -75,6 +75,7 @@ class TrendReport(BaseModel):
     token: str
     status: Literal["running", "done", "partial", "failed"]
     started_at: datetime
+    week_started_at: datetime | None = None  # first attempt of the week; the 5 $ limit counts from here
     finished_at: datetime | None
     attempts: int
     notes: list[str]

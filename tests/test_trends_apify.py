@@ -129,7 +129,7 @@ def test_trend_config_consistent():
 
     assert config.APIFY_ACTORS["tiktok_trends"] == ACTOR
     assert config.APIFY_RUN_START_USD >= 0
-    assert set(config.APIFY_UNIT_USD) == set(config.APIFY_ACTORS)
+    assert set(config.APIFY_UNIT_USD) == set(config.APIFY_ACTORS) | {"tiktok_video_download"}
     # The actor takes 2-letter country codes, so no TREND_COUNTRY_LABELS map is needed.
     assert all(len(c) == 2 for c in config.TREND_COUNTRIES)
     assert not hasattr(config, "TREND_COUNTRY_LABELS")

@@ -85,7 +85,14 @@ APIFY_LIMITS = {
 # https://apify.com/clockworks/tiktok-scraper (only the headline "from 1.70/1000" is readable and the
 # /pricing page gave no per-tier figure; 0.003 is a conservative guess above it),
 # https://apify.com/apify/instagram-hashtag-scraper (Free plan 2.60/1000).
-APIFY_UNIT_USD = {"tiktok_trends": 0.015, "tiktok_videos": 0.003, "ig_hashtag": 0.0026}
+# tiktok_video_download: per-video charge of clockworks' shouldDownloadVideos add-on. Its pricing tab
+# gave no figure (2026-11-06); 0.002 is a placeholder, verify at go-live.
+APIFY_UNIT_USD = {
+    "tiktok_trends": 0.015,
+    "tiktok_videos": 0.003,
+    "tiktok_video_download": 0.002,
+    "ig_hashtag": 0.0026,
+}
 # Per-run start fee of the tiktok_trends actor (automation-lab/tiktok-trends-scraper, 2026-11-06).
 APIFY_RUN_START_USD = 0.05
 
