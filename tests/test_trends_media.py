@@ -128,3 +128,44 @@ def test_transcript_upload_error_returns_none(tmp_path):
             raise GatewayError("nope")
 
     assert transcript(_sample(), tmp_path / "v.mp4", BadUpload()) is None
+
+
+def test_extract_frames_timeout_raises_media_error_and_cleans(tmp_path):
+    out = tmp_path / "f"
+    inner = FakeRun()
+
+    def run(argv, **kwargs):
+        assert kwargs["timeout"] in (30, 60)
+        if argv[0] == "ffmpeg" and len([c for c in inner.calls if c[0] == "ffmpeg"]) == 2:
+            raise subprocess.TimeoutExpired(argv, 60)
+        return inner(argv, **kwargs)
+
+    with pytest.raises(MediaError):
+        extract_frames(tmp_path / "v.mp4", out, 5, run=run)
+    assert list(out.glob("*.jpg")) == []
+
+
+def test_extract_frames_rejects_non_finite_duration(tmp_path):
+    with pytest.raises(MediaError):
+        extract_frames(tmp_path / "v.mp4", tmp_path / "f", 5, run=FakeRun(duration="inf"))
+
+
+def test_extract_frames_passes_nostdin(tmp_path):
+    run = FakeRun()
+    extract_frames(tmp_path / "v.mp4", tmp_path / "f", 1, run=run)
+    assert "-nostdin" in [c for c in run.calls if c[0] == "ffmpeg"][0]
+
+
+@pytest.mark.parametrize("result", [{}, {"text": ""}, {"text": None}])
+def test_transcript_missing_or_empty_text_returns_none(tmp_path, result):
+    assert transcript(_sample(), tmp_path / "v.mp4", FakeGateway([result])) is None
+
+
+def test_download_deadline_exceeded_leaves_no_file(tmp_path, monkeypatch):
+    ticks = iter([0.0, 1.0, 500.0, 501.0])
+    monkeypatch.setattr("keira.trends.media.time.monotonic", lambda: next(ticks))
+    client = _client(lambda r: httpx.Response(200, content=iter([b"x", b"y", b"z"])))
+    dest = tmp_path / "v.mp4"
+    with pytest.raises(MediaError):
+        download("https://x/v.mp4", dest, client=client, max_seconds=120.0)
+    assert not dest.exists()
