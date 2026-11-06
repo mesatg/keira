@@ -129,28 +129,6 @@ def to_feed(raw: Path, out: Path, capture: str = "clean") -> Path:
     return _save_png(roughen(_cover(raw, FEED_SIZE), capture), out, jpeg=True)
 
 
-TEASER_CARD_W = 840
-TEASER_CARD_CENTER_Y = 1045
-
-
-def to_post_teaser(post: Path, out: Path, text: str) -> Path:
-    """A story announcing a new post: the post photo as a rounded card over a dark blurred copy of itself."""
-    bg = _cover(post, STORY_SIZE).filter(ImageFilter.GaussianBlur(40))
-    bg = ImageEnhance.Brightness(bg).enhance(0.55)
-    with Image.open(post) as img:
-        card = img.convert("RGB")
-        card = card.resize((TEASER_CARD_W, round(card.height * TEASER_CARD_W / card.width)), Image.Resampling.LANCZOS)
-    mask = Image.new("L", card.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, card.width - 1, card.height - 1), radius=36, fill=255)
-    x, y = (STORY_SIZE[0] - card.width) // 2, TEASER_CARD_CENTER_Y - card.height // 2
-    shadow = Image.new("L", STORY_SIZE, 0)
-    ImageDraw.Draw(shadow).rounded_rectangle((x, y + 12, x + card.width, y + card.height + 12), radius=36, fill=140)
-    bg.paste(Image.new("RGB", STORY_SIZE, (0, 0, 0)), (0, 0), shadow.filter(ImageFilter.GaussianBlur(18)))
-    bg.paste(card, (x, y), mask)
-    _draw_overlay(bg, text, "top")
-    return _save_png(bg, out, jpeg=True)
-
-
 def mirror(path: Path) -> Path:
     with Image.open(path) as img:
         flipped = ImageOps.mirror(img.convert("RGB"))

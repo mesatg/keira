@@ -211,22 +211,13 @@ def test_post_publishes_at_its_own_time(tmp_path):
     assert tick(at(10, 0), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
 
 
-def test_new_post_is_announced_with_a_story_ten_minutes_later(tmp_path):
-    from PIL import Image
-
+def test_sukru_reminds_to_share_the_new_post_to_story(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
-    Image.new("RGB", (1080, 1350), "red").save(store.item_path(tmp_path, D, "post_1", "final"))
     approval.apply_decision(tmp_path, D, None, "approved")
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(9, 0), tmp_path, ig, wa, publish_posts=True)
+    assert not any("Hikayene ekle" in a[0] for a in alerts(wa))
     assert tick(at(12, 3), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
-    plan = store.load_plan(tmp_path, D)
-    teaser = plan.items[-1]
-    assert teaser.id == "story_2" and teaser.kind == "story" and teaser.overlay_text == "new post"
-    assert teaser.la_time == time(12, 13)
-    assert store.item_status(tmp_path, D)["story_2"]["status"] == "ready"
-    assert Image.open(store.item_path(tmp_path, D, "story_2", "final")).size == (1080, 1920)
-    assert tick(at(12, 12), tmp_path, ig, wa, publish_posts=True) == []
-    assert tick(at(12, 13), tmp_path, ig, wa, publish_posts=True) == ["story_2"]
-    assert tick(at(12, 30), tmp_path, ig, wa, publish_posts=True) == []
-    assert len([i for i in store.load_plan(tmp_path, D).items if i.kind == "story"]) == 2
+    assert sum("Hikayene ekle" in a[0] for a in alerts(wa)) == 1
+    tick(at(12, 10), tmp_path, ig, wa, publish_posts=True)
+    assert sum("Hikayene ekle" in a[0] for a in alerts(wa)) == 1

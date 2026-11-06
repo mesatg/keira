@@ -112,16 +112,3 @@ def test_overlay_text_stays_crisp_on_blurred_photo(tmp_path):
     box = ImageChops.difference(plain, texted).getbbox()
     assert box is not None
     assert (255, 255, 255) in set(texted.crop(box).getdata())
-
-
-def test_post_teaser_is_a_story_with_the_post_as_a_card(tmp_path):
-    from keira.compose import to_post_teaser
-
-    post = tmp_path / "post_1.png"
-    Image.new("RGB", (1080, 1350), (200, 30, 30)).save(post)
-    out = to_post_teaser(post, tmp_path / "teaser.png", "new post")
-    img = Image.open(out)
-    assert img.size == (1080, 1920)
-    assert img.getpixel((540, 1100))[:3] == (200, 30, 30)  # the post card, sharp, in the middle
-    assert img.getpixel((20, 20))[0] < 200  # darkened blurred background around it
-    assert (tmp_path / "teaser.jpg").exists()
