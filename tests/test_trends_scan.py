@@ -1,0 +1,387 @@
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fakes import FakeApify, FakeClaude, FakeGateway
+
+from keira.budget import BudgetGuard
+from keira.claude_gateway import ClaudeError
+from keira.config import TREND_COUNTRIES, TREND_IG_HASHTAGS
+from keira.trends import scan
+from keira.trends.apify import ApifyError
+from keira.trends.media import MediaError
+from keira.trends.models import (
+    AudioNote,
+    ProductionNote,
+    SampleVideo,
+    TrendAnalysis,
+    TrendReport,
+)
+from keira.trends.report import load_report, save_report, trends_dir
+
+WEEK = "2026-11-08"
+KINDS = ("hashtag", "sound", "video")
+
+
+def _analysis() -> TrendAnalysis:
+    return TrendAnalysis(
+        summary="s",
+        hook="h",
+        structure="st",
+        why_it_works="w",
+        kei_version="k",
+        audio=AudioNote(name="a", kind="music", language_bound=False),
+        production=ProductionNote(difficulty="easy", technique="i2v", est_trial_usd=1.5),
+        kei_fit="medium",
+    )
+
+
+def _hashtag(tag: str, cc: str, views: int) -> dict:
+    return {
+        "type": "hashtag",
+        "name": f"#{tag}",
+        "countryCode": cc,
+        "period": 7,
+        "videoViews": views,
+        "publishedVideoCount": 100,
+        "momentumPct": 30,
+    }
+
+
+def _sample(n: int) -> dict:
+    return {
+        "webVideoUrl": f"https://www.tiktok.com/@u/video/{n}",
+        "mediaUrls": [f"https://api.apify.com/v2/key-value-stores/x/records/{n}.mp4"],
+        "playCount": 1000,
+        "diggCount": 100,
+        "commentCount": 5,
+        "shareCount": 3,
+        "text": "caption",
+    }
+
+
+def _responses(n_tags: int = 3) -> dict:
+    """Every country returns the same n_tags hashtags; sounds, videos and IG are empty.
+    Each hashtag idea gets three downloadable samples."""
+    tags = [f"tag{i}" for i in range(n_tags)]
+    responses: dict = {}
+    for cc in TREND_COUNTRIES:
+        responses[f"tiktok:{cc}:hashtag"] = [_hashtag(t, cc, 1000 * (n_tags - i)) for i, t in enumerate(tags)]
+        responses[f"tiktok:{cc}:sound"] = []
+        responses[f"tiktok:{cc}:video"] = []
+    for tag in TREND_IG_HASHTAGS:
+        responses[f"ig:{tag}"] = []
+    for t in tags:
+        responses[f"samples:hashtag-{t}"] = [_sample(k) for k in range(3)]
+    return responses
+
+
+@pytest.fixture(autouse=True)
+def cheap_prices(monkeypatch):
+    """Today's real prices put the estimate over 5 $; most tests need a scan that starts."""
+    monkeypatch.setattr(scan, "APIFY_UNIT_USD", {"tiktok_trends": 0.0001, "tiktok_videos": 0.0001, "ig_hashtag": 0.0001})
+    monkeypatch.setattr(scan, "APIFY_RUN_START_USD", 0.001)
+
+
+@pytest.fixture(autouse=True)
+def fake_media(monkeypatch):
+    def download(url: str, dest: Path) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"video")
+        return dest
+
+    def extract_frames(video: Path, out_dir: Path, n: int = 5) -> list[Path]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for i in range(n):
+            p = out_dir / f"frame_{i}.jpg"
+            p.write_bytes(b"jpg")
+            paths.append(p)
+        return paths
+
+    monkeypatch.setattr(scan, "download", download)
+    monkeypatch.setattr(scan, "extract_frames", extract_frames)
+    monkeypatch.setattr(scan, "persona_text", lambda: "Keira persona")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC) - timedelta(seconds=1)
+
+
+def _run(tmp_path, apify, *, claude=None, force=False, now=None):
+    claude = claude or FakeClaude([_analysis() for _ in range(30)])
+    fal = FakeGateway([{"text": "spoken words"} for _ in range(200)])
+    guard = BudgetGuard(tmp_path / "ledger.jsonl")
+    report = scan.scan_week(
+        WEEK, now or _now(), data_dir=tmp_path, apify=apify, claude=claude, fal=fal, guard=guard, force=force
+    )
+    return report, claude
+
+
+def _apify(tmp_path, responses=None, usd=0.01):
+    return FakeApify(responses if responses is not None else _responses(), usd=usd, ledger_path=tmp_path / "ledger.jsonl")
+
+
+def _ledger(tmp_path, rows):
+    with (tmp_path / "ledger.jsonl").open("a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row) + "\n")
+
+
+def test_full_scan_writes_done_report(tmp_path):
+    apify = _apify(tmp_path, _responses(20))
+    report, claude = _run(tmp_path, apify)
+
+    assert report.status == "done", report.notes
+    assert report.notes == [] and report.failure is None
+    assert report.attempts == 1 and report.finished_at is not None
+    assert len(report.ideas) == 20
+    scores = [i.score for i in report.ideas]
+    assert scores == sorted(scores, reverse=True)
+    analysed = [i for i in report.ideas if i.analysis is not None]
+    assert len(analysed) == 18 and report.ideas[18].analysis is None
+    assert len(claude.calls) == 18
+    # 39 TikTok + 10 IG + 18 sample runs at 0.01 $
+    assert report.spent_usd == pytest.approx(0.67)
+    assert load_report(tmp_path, WEEK) == report
+
+    first = apify.calls[0]
+    assert first["label"] == "tiktok:US:hashtag"
+    assert first["actor"] == "automation-lab/tiktok-trends-scraper"
+    assert first["run_input"] == {"trendType": "hashtag", "countryCode": "US", "period": 7, "maxResults": 20}
+    assert first["max_usd"] == pytest.approx(5.0)
+    by_label = {c["label"]: c for c in apify.calls}
+    assert by_label["tiktok:JP:sound"]["run_input"]["maxResults"] == 15
+    assert by_label["tiktok:JP:video"]["run_input"]["maxResults"] == 15
+    assert by_label["ig:ootd"]["run_input"] == {"hashtags": ["ootd"], "resultsType": "reels", "resultsLimit": 30}
+    top = report.ideas[0]
+    sample_call = by_label[f"samples:{top.id}"]
+    assert sample_call["actor"] == "clockworks/tiktok-scraper"
+    assert sample_call["run_input"] == {"hashtags": [top.signals[0].key], "resultsPerPage": 3, "shouldDownloadVideos": True}
+
+    root = trends_dir(tmp_path, WEEK)
+    assert json.loads((root / "raw" / "tiktok_US_hashtag.json").read_text(encoding="utf-8"))[0]["name"] == "#tag0"
+    assert (root / "raw" / f"samples_{top.id}.json").exists()
+    assert top.frame_names == [f"frame_{k}.jpg" for k in range(15)]
+    assert sorted(p.name for p in (root / "frames" / top.id).iterdir()) == sorted(top.frame_names)
+    assert not list(root.rglob("*.mp4"))  # videos are temporary
+
+
+def test_failed_country_adds_note_and_partial(tmp_path):
+    responses = _responses()
+    for kind in KINDS:
+        responses[f"tiktok:JP:{kind}"] = ApifyError("boom")
+    responses["tiktok:KR:sound"] = ApifyError("boom")
+    report, _ = _run(tmp_path, _apify(tmp_path, responses))
+
+    assert report.status == "partial"
+    assert report.notes == ["KR sound verisi alınamadı", "JP verisi alınamadı"]  # TREND_COUNTRIES order
+    assert "JP" not in report.ideas[0].countries
+
+
+def test_all_tiktok_failed_is_failed(tmp_path):
+    responses = _responses()
+    for cc in TREND_COUNTRIES:
+        for kind in KINDS:
+            responses[f"tiktok:{cc}:{kind}"] = ApifyError("boom")
+    report, claude = _run(tmp_path, _apify(tmp_path, responses))
+
+    assert report.status == "failed"
+    assert report.failure == "Apify verisi alınamadı"
+    assert claude.calls == []
+    assert load_report(tmp_path, WEEK).status == "failed"
+
+
+def test_ig_down_keeps_report_with_neutral_platform(tmp_path):
+    responses = _responses()
+    for tag in TREND_IG_HASHTAGS:
+        responses[f"ig:{tag}"] = ApifyError("down")
+    report, _ = _run(tmp_path, _apify(tmp_path, responses))
+
+    assert report.status == "partial"
+    assert "Instagram #grwm verisi alınamadı" in report.notes
+    assert len(report.ideas) == 3
+    assert all(i.score_parts["platform"] == 10.0 for i in report.ideas)  # neutral, not 0
+
+
+def test_estimate_over_limit_makes_no_calls(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan, "APIFY_UNIT_USD", {"tiktok_trends": 1.0, "tiktok_videos": 1.0, "ig_hashtag": 1.0})
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+
+    assert apify.calls == []
+    assert report.status == "failed"
+    assert report.failure.startswith("tahmini maliyet ") and report.failure.endswith(" $ haftalık 5 $ limitini aşıyor")
+    assert load_report(tmp_path, WEEK).failure == report.failure
+
+
+def test_estimate_uses_current_constants(tmp_path, monkeypatch):
+    # Undo the cheap_prices fixture: today's config values give 16.02 $
+    # (TikTok rows 9.75 + IG 0.78 + samples 0.162 + Claude 1.44 + transcripts 0.54 + 67 run starts 3.35).
+    from keira import config
+
+    monkeypatch.setattr(scan, "APIFY_UNIT_USD", config.APIFY_UNIT_USD)
+    monkeypatch.setattr(scan, "APIFY_RUN_START_USD", config.APIFY_RUN_START_USD)
+    assert scan.estimate_usd() == pytest.approx(16.022)
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    assert apify.calls == []
+    assert report.failure == "tahmini maliyet 16.02 $ haftalık 5 $ limitini aşıyor"
+
+
+def test_cheap_estimate_lets_scan_start(tmp_path):
+    assert scan.estimate_usd() < 5.0
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    assert apify.calls and report.status == "done"
+
+
+def test_daily_cap_refusal_is_failed_not_crash(tmp_path):
+    now = _now()
+    _ledger(tmp_path, [{"ts": now.isoformat(), "service": "fal", "kind": "video", "usd": 4.9}])
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify, now=now)
+
+    assert apify.calls == []
+    assert report.status == "failed"
+    assert report.failure == "günlük/aylık bütçe limiti"
+
+
+def test_done_report_is_not_rescanned(tmp_path):
+    apify = _apify(tmp_path)
+    first, _ = _run(tmp_path, apify)
+    n = len(apify.calls)
+    second, _ = _run(tmp_path, apify)
+
+    assert len(apify.calls) == n
+    assert second == first
+
+
+def test_partial_report_is_not_rescanned(tmp_path):
+    responses = _responses()
+    responses["tiktok:JP:sound"] = ApifyError("boom")
+    apify = _apify(tmp_path, responses)
+    first, _ = _run(tmp_path, apify)
+    n = len(apify.calls)
+    _run(tmp_path, apify)
+    assert first.status == "partial" and len(apify.calls) == n
+
+
+def _failed_report(tmp_path, attempts: int) -> None:
+    save_report(
+        tmp_path,
+        TrendReport(
+            week=WEEK, token="tok", status="failed", started_at=_now(), finished_at=None,
+            attempts=attempts, notes=[], ideas=[], spent_usd=0.0, failure="x",
+        ),
+    )
+
+
+def test_failed_report_retries_once_then_stops(tmp_path):
+    _failed_report(tmp_path, attempts=1)
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    assert apify.calls and report.status == "done"
+    assert report.attempts == 2 and report.token == "tok"
+
+    _failed_report(tmp_path, attempts=2)
+    apify2 = _apify(tmp_path)
+    report2, _ = _run(tmp_path, apify2)
+    assert apify2.calls == []
+    assert report2.status == "failed" and report2.attempts == 2
+
+
+def test_force_rescans(tmp_path):
+    apify = _apify(tmp_path)
+    first, _ = _run(tmp_path, apify)
+    n = len(apify.calls)
+    second, _ = _run(tmp_path, apify, force=True)
+
+    assert len(apify.calls) == 2 * n
+    assert second.status == "done" and second.attempts == 2
+    assert second.token == first.token
+
+
+class LedgerClaude(FakeClaude):
+    """Each analysis call costs usd in the ledger, like the real ClaudeGateway."""
+
+    def __init__(self, ledger: Path, usd: float):
+        super().__init__([_analysis() for _ in range(30)])
+        self.ledger, self.usd = ledger, usd
+
+    def parse(self, kind, **kwargs):
+        with self.ledger.open("a", encoding="utf-8") as f:
+            row = {"ts": datetime.now(UTC).isoformat(), "kind": kind, "usd": self.usd}
+            f.write(json.dumps(row) + "\n")
+        return super().parse(kind, **kwargs)
+
+
+def test_budget_stops_analysis_midway(tmp_path):
+    claude = LedgerClaude(tmp_path / "ledger.jsonl", usd=1.5)
+    report, _ = _run(tmp_path, _apify(tmp_path, _responses(6)), claude=claude)
+
+    # collection 0.49 $; each idea ~1.51 $ -> after 3 ideas 5.02 $, the 4th would exceed 5 $
+    assert report.status == "partial"
+    assert report.notes == ["bütçe limiti: 3 trend incelendi"]
+    assert len(claude.calls) == 3
+    assert sum(1 for i in report.ideas if i.analysis is not None) == 3
+    assert report.spent_usd == pytest.approx(0.49 + 3 * 1.51)
+
+
+def test_analysis_failure_marks_idea_and_continues(tmp_path, monkeypatch):
+    claude = FakeClaude([ClaudeError("bad"), ClaudeError("bad again"), _analysis(), _analysis()])
+    report, _ = _run(tmp_path, _apify(tmp_path), claude=claude)
+
+    assert report.status == "done"  # a per-idea failure is shown on the idea, not as a report note
+    first, second, third = report.ideas
+    assert first.analysis is None and first.analysis_note == "inceleme yapılamadı"
+    assert second.analysis is not None and third.analysis is not None
+
+
+def test_media_failure_marks_idea_and_continues(tmp_path, monkeypatch):
+    def broken(url: str, dest: Path) -> Path:
+        raise MediaError("too large")
+
+    monkeypatch.setattr(scan, "download", broken)
+    report, claude = _run(tmp_path, _apify(tmp_path))
+
+    assert claude.calls == []
+    assert all(i.analysis_note == "inceleme yapılamadı" for i in report.ideas)
+    assert not (trends_dir(tmp_path, WEEK) / "tmp").exists()
+
+
+def test_samples_fetch_failure_marks_idea(tmp_path):
+    responses = _responses()
+    responses["samples:hashtag-tag0"] = ApifyError("boom")
+    report, _ = _run(tmp_path, _apify(tmp_path, responses))
+    idea = next(i for i in report.ideas if i.id == "hashtag-tag0")
+    assert idea.analysis is None and idea.analysis_note == "inceleme yapılamadı"
+
+
+def test_unexpected_exception_saves_failed(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(scan, "build_ideas", boom)
+    report, _ = _run(tmp_path, _apify(tmp_path))
+    assert report.status == "failed" and report.failure == "KeyError"
+    assert load_report(tmp_path, WEEK).status == "failed"
+
+
+def test_analyze_one_uses_existing_download_urls(tmp_path):
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    idea = report.ideas[0]
+    idea.signals[0].sample_videos = [
+        SampleVideo(url=f"https://v/{k}", download_url=f"https://cdn/{k}.mp4", views=1, likes=1, comments=0, shares=0)
+        for k in range(2)
+    ]
+    n = len(apify.calls)
+    claude = FakeClaude([_analysis()])
+    scan.analyze_one(report, idea, data_dir=tmp_path, apify=apify, claude=claude, fal=FakeGateway([{"text": "t"}] * 5))
+
+    assert len(apify.calls) == n  # no sample fetch needed
+    assert idea.analysis is not None and len(claude.calls) == 1
+    assert idea.frame_names == [f"frame_{k}.jpg" for k in range(10)]
+    assert sorted(p.name for p in (trends_dir(tmp_path, WEEK) / "frames" / idea.id).iterdir()) == sorted(idea.frame_names)
