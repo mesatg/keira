@@ -199,7 +199,11 @@ def trend_scan(settings: Settings, wa, scan: Callable[[str, datetime, bool], Tre
     if scan is None:
         marker = Path(settings.data_dir) / "trends" / week / "no_apify_token_alerted"
         if not marker.exists():
-            _alert(wa, NO_APIFY_TOKEN)
+            try:
+                wa.send_text(NO_APIFY_TOKEN)
+            except Exception:  # noqa: BLE001 - no marker, so the next trigger retries the alert
+                log.exception("missing-APIFY_TOKEN alert failed")
+                return
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch()
         return

@@ -295,6 +295,17 @@ def test_missing_apify_token_alerts_once(tmp_path):
     assert _texts(wa) == [NO_TOKEN, NO_TOKEN]
 
 
+def test_missing_apify_token_alert_retried_when_send_fails(tmp_path):
+    s = settings_for(tmp_path)
+    wa = FakeWhatsApp(fail_on={"send_text": WhatsAppError("down")})
+    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 8, 1))
+    assert not (trends_dir(tmp_path, WEEK) / "no_apify_token_alerted").exists()
+    wa.fail_on.clear()
+    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 8, 4))
+    assert _texts(wa) == [NO_TOKEN, NO_TOKEN]  # the failed send, then the retry
+    assert (trends_dir(tmp_path, WEEK) / "no_apify_token_alerted").exists()
+
+
 # --- scan_week and the announcement stub ----------------------------------------------------
 
 
