@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 
-from keira.config import APIFY_BASE, Settings
+from keira.config import APIFY_BASE, APIFY_RUN_START_USD, Settings
 
 POLL_WAIT_S = 60
 MAX_WAIT_S = 20 * 60
@@ -71,12 +71,27 @@ class ApifyGateway:
         except ApifyError:
             pass
         try:
-            usd = _usage(_data(self._request("GET", f"{APIFY_BASE}/actor-runs/{run_id}")), max_usd)
+            reported = _usage(_data(self._request("GET", f"{APIFY_BASE}/actor-runs/{run_id}")))
         except ApifyError:
-            usd = max_usd
+            reported = None
+        # the run may still be charging: unreadable usage records the whole cap
+        usd = max_usd if reported is None else reported
         self._log_usage(usd, label)
 
-    def run_actor(self, actor: str, run_input: dict, *, max_usd: float, label: str) -> list[dict]:
+    def _log_finished(self, run: dict, items_count: int, max_usd: float, unit_usd: float, label: str) -> None:
+        """Record a finished run: its reported cost, or (unreadable) start fee + per-result estimate."""
+        usd = _usage(run)
+        if usd is None:
+            usd = min(max_usd, APIFY_RUN_START_USD + items_count * unit_usd)
+            print(
+                f"warning: apify run {label} reported no readable usage; recording estimate {usd:.4f} USD",
+                file=sys.stderr,
+            )
+        self._log_usage(usd, label)
+
+    def run_actor(
+        self, actor: str, run_input: dict, *, max_usd: float, label: str, unit_usd: float = 0.0
+    ) -> list[dict]:
         actor_id = actor.replace("/", "~")
         resp = self._request(
             "POST",
@@ -104,22 +119,31 @@ class ApifyGateway:
             except ApifyError as e:
                 self._abandon(run_id, max_usd, label)
                 raise ApifyError(f"polling run {run_id} failed: {e}") from None
-        self._log_usage(_usage(run, max_usd), label)
-        if run.get("status") != "SUCCEEDED":
-            raise ApifyError(f"run {run_id} ended with status {run.get('status')}")
-        if "defaultDatasetId" not in run:
-            raise ApifyError(f"run {run_id} has no defaultDatasetId")
-        dataset_id = run["defaultDatasetId"]
-        try:
-            items = self._request(
-                "GET",
-                f"{APIFY_BASE}/datasets/{dataset_id}/items",
-                params={"clean": "true"},
-            ).json()
-        except ValueError:
-            raise ApifyError(f"run {run_id} dataset items are not JSON") from None
-        if not isinstance(items, list):
-            raise ApifyError(f"run {run_id} dataset items are not a list")
+        status_ok = run.get("status") == "SUCCEEDED"
+        items: list = []
+        error: ApifyError | None = None
+        if not status_ok:
+            error = ApifyError(f"run {run_id} ended with status {run.get('status')}")
+        elif "defaultDatasetId" not in run:
+            error = ApifyError(f"run {run_id} has no defaultDatasetId")
+        else:
+            try:
+                items = self._request(
+                    "GET",
+                    f"{APIFY_BASE}/datasets/{run['defaultDatasetId']}/items",
+                    params={"clean": "true"},
+                ).json()
+            except ApifyError as e:
+                error = e
+            except ValueError:
+                error = ApifyError(f"run {run_id} dataset items are not JSON")
+            else:
+                if not isinstance(items, list):
+                    error = ApifyError(f"run {run_id} dataset items are not a list")
+        count = len(items) if error is None else 0
+        self._log_finished(run, count, max_usd, unit_usd, label)
+        if error is not None:
+            raise error
         return items
 
 
@@ -134,9 +158,9 @@ def _data(resp: httpx.Response) -> dict:
     return run
 
 
-def _usage(run: dict, fallback: float) -> float:
-    """The run's reported cost; the conservative fallback (max_usd) when it can't be read."""
+def _usage(run: dict) -> float | None:
+    """The run's reported cost, or None when it is missing or not a number."""
     try:
         return float(run["usageTotalUsd"])
     except (KeyError, ValueError, TypeError):
-        return fallback
+        return None

@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from keira.budget import HARD_STOP_KINDS
-from keira.config import Settings
+from keira.config import APIFY_RUN_START_USD, Settings
 from keira.trends.apify import ApifyError, ApifyGateway
 
 ACTOR = "automation-lab/tiktok-trends-scraper"
@@ -248,11 +248,53 @@ def test_run_actor_malformed_items_is_apify_error(tmp_path):
     assert _last_row(tmp_path)["usd"] == 0.2
 
 
-def test_run_actor_unreadable_usage_logs_max_usd(tmp_path):
+def test_run_actor_unreadable_usage_logs_max_usd(tmp_path, monkeypatch):
+    """Abandon path: the run may still be charging, so unreadable usage records the cap."""
+    monkeypatch.setattr("keira.trends.apify.MAX_WAIT_S", -1)
+
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(201, json={"data": {"id": "r1", "status": "FAILED", "usageTotalUsd": None}})
+        if request.method == "POST" and request.url.path.endswith("/runs"):
+            return httpx.Response(201, json={"data": {"id": "r1", "status": "RUNNING"}})
+        if request.method == "POST":  # abort
+            return httpx.Response(200, json={"data": {}})
+        return httpx.Response(200, json={"data": {"id": "r1", "status": "ABORTED", "usageTotalUsd": None}})
 
     gw = _gateway(tmp_path, handler)
     with pytest.raises(ApifyError):
         gw.run_actor(ACTOR, {}, max_usd=1.25, label="l")
     assert _last_row(tmp_path)["usd"] == 1.25
+
+
+def test_run_actor_succeeded_without_usage_logs_estimate(tmp_path, capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={"data": {"id": "r1", "status": "SUCCEEDED", "defaultDatasetId": "ds"}})
+        return httpx.Response(200, json=[{"a": 1}, {"a": 2}, {"a": 3}])
+
+    gw = _gateway(tmp_path, handler)
+    items = gw.run_actor(ACTOR, {}, max_usd=5.0, label="l", unit_usd=0.01)
+    assert len(items) == 3
+    assert _last_row(tmp_path)["usd"] == pytest.approx(APIFY_RUN_START_USD + 0.03)
+    err = capsys.readouterr().err
+    assert "no readable usage" in err and "TOKEN" not in err
+
+
+def test_run_actor_failed_without_usage_logs_start_fee_only(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"data": {"id": "r1", "status": "FAILED"}})
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=5.0, label="l", unit_usd=0.01)
+    assert _last_row(tmp_path)["usd"] == pytest.approx(APIFY_RUN_START_USD)
+
+
+def test_run_actor_usage_estimate_is_capped_at_max_usd(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={"data": {"id": "r1", "status": "SUCCEEDED", "defaultDatasetId": "ds"}})
+        return httpx.Response(200, json=[{"a": 1}] * 10)
+
+    gw = _gateway(tmp_path, handler)
+    gw.run_actor(ACTOR, {}, max_usd=0.06, label="l", unit_usd=0.01)
+    assert _last_row(tmp_path)["usd"] == pytest.approx(0.06)

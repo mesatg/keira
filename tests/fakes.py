@@ -167,7 +167,9 @@ class FakeApify:
         self.ledger_path = ledger_path
         self.calls: list[dict] = []
 
-    def run_actor(self, actor: str, run_input: dict, *, max_usd: float, label: str) -> list[dict]:
+    def run_actor(
+        self, actor: str, run_input: dict, *, max_usd: float, label: str, unit_usd: float = 0.0
+    ) -> list[dict]:
         self.calls.append({"actor": actor, "run_input": run_input, "max_usd": max_usd, "label": label})
         result = self.responses[label]  # KeyError: the test forgot a label
         if isinstance(result, Exception):

@@ -650,3 +650,44 @@ def test_trend_weekly_limit_value():
 
     text = (ROOT / "src" / "keira" / "config.py").read_text(encoding="utf-8")
     assert re.search(r"^TREND_WEEKLY_LIMIT_USD = 20\.0$", text, re.M)
+
+
+class _GatewayAdapter:
+    """Real ApifyGateway over MockTransport; the dataset of each run comes from `responses[label]`."""
+
+    def __init__(self, gateway, responses):
+        self.gateway, self.responses, self.calls, self.items = gateway, responses, [], []
+
+    def run_actor(self, actor, run_input, *, max_usd, label, unit_usd=0.0):
+        self.calls.append(label)
+        self.items = self.responses[label]
+        return self.gateway.run_actor(actor, run_input, max_usd=max_usd, label=label, unit_usd=unit_usd)
+
+
+def test_run_without_reported_usage_does_not_starve_later_runs(tmp_path):
+    import httpx
+
+    from keira.config import Settings
+    from keira.trends.apify import ApifyGateway
+
+    posts = []
+    adapter = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posts.append(request)
+            data = {"id": f"r{len(posts)}", "status": "SUCCEEDED", "defaultDatasetId": "ds"}
+            if len(posts) > 1:
+                data["usageTotalUsd"] = 0.01  # only the first run reports no usage
+            return httpx.Response(201, json={"data": data})
+        return httpx.Response(200, json=adapter.items)
+
+    settings = Settings(data_dir=tmp_path, apify_token="TOKEN", _env_file=None)
+    gateway = ApifyGateway(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    adapter = _GatewayAdapter(gateway, _responses())
+    report, _ = _run(tmp_path, adapter)
+
+    assert len(adapter.calls) > 10  # later runs were not refused for lack of budget
+    assert report.status == "done", report.notes
+    first = json.loads((tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert first["usd"] < 1.0  # the start fee plus per-result estimate, not the whole 5 $ remainder

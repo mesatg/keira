@@ -109,7 +109,10 @@ def _run(apify, data_dir: Path, report: TrendReport, actor_key: str, run_input: 
     max_usd = TREND_WEEKLY_LIMIT_USD - _week_spend(data_dir, report)
     if max_usd <= 0:
         raise ApifyError("weekly trend budget used up")
-    items = apify.run_actor(APIFY_ACTORS[actor_key], run_input, max_usd=max_usd, label=label)
+    unit = APIFY_UNIT_USD[actor_key]
+    if actor_key == "tiktok_videos":
+        unit += APIFY_UNIT_USD["tiktok_video_download"]
+    items = apify.run_actor(APIFY_ACTORS[actor_key], run_input, max_usd=max_usd, label=label, unit_usd=unit)
     _save_raw(data_dir, report.week, label, items)
     return items
 
