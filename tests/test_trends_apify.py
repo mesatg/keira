@@ -133,3 +133,116 @@ def test_trend_config_consistent():
     # The actor takes 2-letter country codes, so no TREND_COUNTRY_LABELS map is needed.
     assert all(len(c) == 2 for c in config.TREND_COUNTRIES)
     assert not hasattr(config, "TREND_COUNTRY_LABELS")
+
+
+def _running(run_id="r1"):
+    return httpx.Response(
+        201, json={"data": {"id": run_id, "status": "RUNNING", "defaultDatasetId": "ds1"}}
+    )
+
+
+def test_run_actor_deadline_aborts_and_logs_real_usage(tmp_path, monkeypatch):
+    from keira.trends import apify
+
+    clock = iter([0.0, apify.MAX_WAIT_S + 1.0])
+    monkeypatch.setattr(apify.time, "monotonic", lambda: next(clock))
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST" and request.url.path.endswith("/abort"):
+            return httpx.Response(200, json={"data": {"id": "r1", "status": "ABORTING"}})
+        if request.method == "POST":
+            return _running()
+        assert request.url.path == "/v2/actor-runs/r1"
+        return httpx.Response(
+            200, json={"data": {"id": "r1", "status": "ABORTED", "usageTotalUsd": 0.77}}
+        )
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=2.0, label="l")
+    abort = [r for r in seen if r.url.path == "/v2/actor-runs/r1/abort"]
+    assert len(abort) == 1 and abort[0].method == "POST"
+    assert all(r.headers["Authorization"] == "Bearer TOKEN" for r in seen)
+    assert all("TOKEN" not in str(r.url) for r in seen)
+    assert _last_row(tmp_path)["usd"] == 0.77
+
+
+def test_run_actor_poll_failure_aborts_and_logs_max_usd(tmp_path):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST" and not request.url.path.endswith("/abort"):
+            return _running()
+        return httpx.Response(503, text="down")
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=2.0, label="l")
+    assert any(r.url.path == "/v2/actor-runs/r1/abort" for r in seen)
+    row = _last_row(tmp_path)
+    assert row["usd"] == 2.0 and row["kind"] == "trends"
+
+
+def test_run_actor_poll_transport_error_aborts_and_logs(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and not request.url.path.endswith("/abort"):
+            return _running()
+        if request.url.path.endswith("/abort"):
+            return httpx.Response(200, json={"data": {}})
+        if "waitForFinish" in request.url.params:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, json={"data": {"id": "r1", "usageTotalUsd": 0.5}})
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=2.0, label="l")
+    assert _last_row(tmp_path)["usd"] == 0.5
+
+
+@pytest.mark.parametrize("body", [{}, {"data": None}, {"data": {"status": "RUNNING"}}, "not json"])
+def test_run_actor_malformed_start_response_is_apify_error(tmp_path, body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if body == "not json":
+            return httpx.Response(201, text="<html>")
+        return httpx.Response(201, json=body)
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=1.0, label="l")
+
+
+def test_run_actor_missing_dataset_id_is_apify_error_but_logged(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201, json={"data": {"id": "r1", "status": "SUCCEEDED", "usageTotalUsd": 0.2}}
+        )
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=1.0, label="l")
+    assert _last_row(tmp_path)["usd"] == 0.2
+
+
+def test_run_actor_malformed_items_is_apify_error(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(
+                201,
+                json={
+                    "data": {
+                        "id": "r1",
+                        "status": "SUCCEEDED",
+                        "defaultDatasetId": "ds1",
+                        "usageTotalUsd": 0.2,
+                    }
+                },
+            )
+        return httpx.Response(200, text="not json")
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=1.0, label="l")
+    assert _last_row(tmp_path)["usd"] == 0.2
