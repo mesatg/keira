@@ -20,3 +20,15 @@ def candidates_fixture(tmp_path):
         manifest[name] = {"prompt": f"p{i}", "scene": scene.model_dump()}
     (d / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return d
+
+
+@pytest.fixture(autouse=True)
+def _trend_limit_for_tests(monkeypatch):
+    """Budget tests were written against a 5 $ weekly trend limit; pin it so they keep testing the rules.
+
+    The real value lives in config.TREND_WEEKLY_LIMIT_USD (see test_trend_weekly_limit_value)."""
+    from keira import config
+    from keira.trends import scan
+
+    monkeypatch.setattr(config, "TREND_WEEKLY_LIMIT_USD", 5.0)
+    monkeypatch.setattr(scan, "TREND_WEEKLY_LIMIT_USD", 5.0)

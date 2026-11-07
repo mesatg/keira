@@ -75,3 +75,26 @@ def test_budget_dates_use_la_timezone_and_naive_is_utc(tmp_path):
     assert g.day_spend(date(2026, 10, 22)) == 1.0
     assert g.day_spend(date(2026, 10, 23)) == 2.0
     assert g.month_spend(date(2026, 10, 22)) == 7.0
+
+
+def test_trend_spend_does_not_reduce_production_daily_room(tmp_path):
+    rows = [
+        _row("2026-10-22T19:00:00+00:00", 2.0, kind="trends"),
+        _row("2026-10-22T19:01:00+00:00", 1.5, kind="trends_analysis"),
+        _row("2026-10-22T19:02:00+00:00", 1.0, kind="trends_transcribe"),
+        _row("2026-10-22T19:03:00+00:00", 1.0, kind="render"),
+    ]
+    g = BudgetGuard(_ledger(tmp_path, rows))
+    assert g.day_spend(TODAY) == 1.0
+    assert g.can_spend(TODAY, 3.9, "render")
+    assert g.month_spend(TODAY) == 5.5
+
+
+def test_trend_can_spend_ignores_daily_cap_but_respects_monthly_limit(tmp_path):
+    g = BudgetGuard(_ledger(tmp_path, [_row("2026-10-22T19:02:03+00:00", 4.90, kind="render")]))
+    assert not g.can_spend(TODAY, 1.0, "render")
+    for kind in ("trends", "trends_analysis", "trends_transcribe"):
+        assert g.can_spend(TODAY, 1.0, kind)
+    g = BudgetGuard(_ledger(tmp_path, [_row("2026-10-05T12:00:00+00:00", 99.5, kind="trends")]))
+    assert not g.can_spend(TODAY, 1.0, "trends")
+    assert not g.can_spend(TODAY, 1.0, "video")

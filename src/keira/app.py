@@ -16,6 +16,9 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from keira import approval, jobs, store
 from keira.config import Settings
 from keira.publisher import media_path
+from keira.trends import announce
+from keira.trends.models import TrendIdea, TrendReport
+from keira.trends.report import frame_path, list_weeks, load_report, render_html, render_index, save_report
 from keira.whatsapp import parse_webhook, verify_signature
 
 log = logging.getLogger(__name__)
@@ -109,8 +112,14 @@ def create_app(
     ig=None,
     run_day: Callable[[date], object] | None = None,
     scheduler=None,
+    scan: Callable[[str, datetime, bool], TrendReport] | None = None,
+    analyze: Callable[[TrendReport, TrendIdea], bool] | None = None,
 ) -> FastAPI:
-    """scheduler (a started-in-lifespan APScheduler) is optional; tests leave it out."""
+    """scheduler (a started-in-lifespan APScheduler) is optional; tests leave it out.
+
+    scan and analyze are the weekly trend scan and the one-idea re-analysis (False: refused by the budget,
+    nothing to save); None when Apify is not set up.
+    """
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -124,7 +133,7 @@ def create_app(
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.scheduler = scheduler
-    deps = jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen)
+    deps = jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen, scan=scan)
 
     def require_admin(authorization: str | None = Header(None)) -> None:
         expected = settings.admin_token
@@ -157,6 +166,12 @@ def create_app(
     async def raw_body(request: Request) -> bytes:
         return await request.body()
 
+    def flush_trend_announcement() -> None:
+        try:
+            announce.flush_pending(settings, wa)
+        except Exception:
+            log.exception("pending trend announcement flush failed")
+
     @app.post("/webhook")
     def webhook(
         background: BackgroundTasks,
@@ -175,9 +190,11 @@ def create_app(
         except Exception:
             log.exception("webhook parsing failed")
             return {"ok": True}
+        owner_wrote = False
         for msg in messages:
             if not settings.wa_to or msg.from_number != settings.wa_to:
                 continue
+            owner_wrote = True
             try:
                 regen_day = approval.handle_incoming(
                     settings.data_dir, wa, msg.kind, msg.value, base_url=settings.public_base_url
@@ -187,6 +204,8 @@ def create_app(
                 continue
             if regen_day is not None:
                 background.add_task(run_regen, regen_day)
+        if owner_wrote:
+            background.add_task(flush_trend_announcement)
         return {"ok": True}
 
     @app.get("/media/{token}")
@@ -196,11 +215,80 @@ def create_app(
             raise HTTPException(status_code=404)
         return FileResponse(path, media_type="image/jpeg")
 
+    def _token_ok(report: TrendReport | None, t: str) -> bool:
+        return report is not None and secrets.compare_digest(t.encode("utf-8"), report.token.encode("utf-8"))
+
+    def _report_for(week: str, t: str) -> TrendReport:
+        report = load_report(settings.data_dir, week)
+        if not _token_ok(report, t):
+            raise HTTPException(status_code=404)
+        return report
+
+    @app.get("/trends", response_class=HTMLResponse)
+    def trends_index(t: str = "") -> str:
+        loaded = [load_report(settings.data_dir, w) for w in list_weeks(settings.data_dir)]
+        reports = [r for r in loaded if r is not None]
+        # Any valid week token opens the archive of every week, each with its own link (R23).
+        if not any(_token_ok(r, t) for r in reports):
+            raise HTTPException(status_code=404)
+        return render_index(reports)
+
+    @app.get("/trends/{week}", response_class=HTMLResponse)
+    def trends_report(week: str, t: str = "") -> str:
+        return render_html(_report_for(week, t))
+
+    @app.get("/trends/{week}/frames/{idea_id}/{name}")
+    def trends_frame(week: str, idea_id: str, name: str, t: str = "") -> FileResponse:
+        _report_for(week, t)
+        path = frame_path(settings.data_dir, week, idea_id, name)
+        if path is None:
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="image/jpeg")
+
+    @app.post("/admin/trends/scan", dependencies=[Depends(require_admin)])
+    def admin_trends_scan(background: BackgroundTasks, force: bool = False) -> dict:
+        if scan is None:
+            raise HTTPException(status_code=503, detail="trend scan not configured")
+        if jobs.is_running("trend_scan"):
+            raise HTTPException(status_code=409, detail="job already running")
+        now = datetime.now(timezone.utc)
+        background.add_task(
+            jobs.with_lock, "trend_scan", lambda: jobs.trend_scan(settings, wa, scan, now, force=force)
+        )
+        return {"ok": True, "job": "trend_scan", "force": force}
+
+    @app.post("/admin/trends/{week}/analyze/{idea_id}", dependencies=[Depends(require_admin)])
+    def admin_trends_analyze(week: str, idea_id: str, background: BackgroundTasks) -> dict:
+        report = load_report(settings.data_dir, week)
+        if report is None or not any(i.id == idea_id for i in report.ideas):
+            raise HTTPException(status_code=404)
+        if analyze is None:
+            raise HTTPException(status_code=503, detail="trend analysis not configured")
+        if jobs.is_running("trend_scan"):
+            raise HTTPException(status_code=409, detail="job already running")
+
+        def work() -> None:
+            fresh = load_report(settings.data_dir, week)  # reread under the lock: a scan may have saved since
+            idea = next((i for i in fresh.ideas if i.id == idea_id), None) if fresh is not None else None
+            if idea is None:
+                log.warning("trend idea %s/%s gone before analysis", week, idea_id)
+                return
+            if analyze(fresh, idea):
+                # the announcement may have changed its fields during the analysis: the saved ones win
+                current = load_report(settings.data_dir, week)
+                if current is not None:
+                    fresh.announce_pending, fresh.announced_at = current.announce_pending, current.announced_at
+                save_report(settings.data_dir, fresh)
+
+        background.add_task(jobs.with_lock, "trend_scan", work)
+        return {"ok": True, "week": week, "idea": idea_id}
+
     @app.post("/admin/run/{job}", dependencies=[Depends(require_admin)])
     def admin_run(job: str, background: BackgroundTasks) -> dict:
         if job not in jobs.JOB_NAMES:
             raise HTTPException(status_code=404)
-        needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig, "story_insights": deps.ig}
+        needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig, "story_insights": deps.ig,
+                 "trend_scan": deps.scan}
         if job in needs and needs[job] is None:
             raise HTTPException(status_code=503, detail="job not configured")
         if jobs.is_running(job):
@@ -277,13 +365,17 @@ def build_default_app() -> FastAPI:
     ig = InstagramGateway(settings)
     run_day = jobs.serialize_days(jobs.make_run_day(settings))
     run_regen = jobs.regen_in_thread(settings, run_day, wa)
+    scan = jobs.make_scan(settings) if settings.apify_token else None
+    analyze = jobs.make_analyze(settings, wa) if settings.apify_token else None
     scheduler = None
     if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":
         scheduler = BackgroundScheduler(timezone="UTC")
         jobs.schedule_all(
-            scheduler, settings, jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen)
+            scheduler, settings, jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen, scan=scan)
         )
-    return create_app(settings, wa=wa, run_regen=run_regen, ig=ig, run_day=run_day, scheduler=scheduler)
+    return create_app(
+        settings, wa=wa, run_regen=run_regen, ig=ig, run_day=run_day, scheduler=scheduler, scan=scan, analyze=analyze
+    )
 
 
 _default_app: FastAPI | None = None

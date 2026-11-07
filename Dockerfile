@@ -6,6 +6,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN pip install --no-cache-dir uv
 
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY src ./src

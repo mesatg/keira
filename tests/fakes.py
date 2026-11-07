@@ -1,4 +1,5 @@
-from datetime import datetime
+import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -147,3 +148,41 @@ class FakeWhatsApp:
 
     def send_buttons(self, text: str, buttons: list[tuple[str, str]]) -> None:
         self._record("send_buttons", text, buttons)
+
+
+class FakeApify:
+    """Test double for ApifyGateway; responses keyed by label (an Exception value is raised).
+
+    Records every call; with ledger_path set, each successful call appends a `trends` ledger row.
+    """
+
+    def __init__(
+        self,
+        responses: dict[str, list[dict] | Exception],
+        usd: float = 0.1,
+        ledger_path: Path | None = None,
+    ):
+        self.responses = dict(responses)
+        self.usd = usd
+        self.ledger_path = ledger_path
+        self.calls: list[dict] = []
+
+    def run_actor(
+        self, actor: str, run_input: dict, *, max_usd: float, label: str, unit_usd: float = 0.0
+    ) -> list[dict]:
+        self.calls.append({"actor": actor, "run_input": run_input, "max_usd": max_usd, "label": label})
+        result = self.responses[label]  # KeyError: the test forgot a label
+        if isinstance(result, Exception):
+            raise result
+        if self.ledger_path is not None:
+            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                "ts": datetime.now(UTC).isoformat(),
+                "service": "apify",
+                "kind": "trends",
+                "usd": self.usd,
+                "label": label,
+            }
+            with self.ledger_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        return list(result)
