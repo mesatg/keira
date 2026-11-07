@@ -175,6 +175,11 @@ def test_generic_original_sounds_never_title_merge():
     assert len(ideas) == 2
 
 
+def test_sounds_with_empty_normalized_title_never_title_merge():
+    ideas = build_ideas([_snd("sound:1", " "), _snd("sound:i1", "#", "instagram")], ig_available=True)
+    assert len(ideas) == 2
+
+
 def test_non_ascii_ids_differ_and_are_order_stable():
     a, b = sig(key="한국"), sig(key="日本")
     fwd = {i.title: i.id for i in build_ideas([a, b], ig_available=True)}

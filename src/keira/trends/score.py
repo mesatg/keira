@@ -27,7 +27,7 @@ def _make_id(kind: str, nkey: str) -> str:
 
 def _group(signals: list[TrendSignal]) -> list[list[TrendSignal]]:
     """Group by (kind, key). Sounds also join a group of another platform with an
-    equal normalized title, except generic "original ..." titles."""
+    equal non-empty normalized title, except generic "original ..." titles."""
     groups: dict[tuple[str, str], list[TrendSignal]] = {}
     sound_titles: dict[str, tuple[str, str]] = {}
     for s in signals:
@@ -37,7 +37,7 @@ def _group(signals: list[TrendSignal]) -> list[list[TrendSignal]]:
             gk = (s.kind, s.key)
         if s.kind == "sound" and gk not in groups:
             title_key = normalize_key(s.title)
-            if not title_key.startswith("original"):
+            if title_key and not title_key.startswith("original"):
                 target = sound_titles.get(title_key)
                 if target is not None and s.platform not in {x.platform for x in groups[target]}:
                     gk = target
