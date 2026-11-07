@@ -33,7 +33,8 @@ ANALYSIS_FAILED = "inceleme yapılamadı"
 NO_SAMPLES = "örnek video bulunamadı"
 FRAMES_PER_SAMPLE = 5
 # A "running" report older than this was left by a crashed process: it counts as a failed attempt.
-STALE_RUNNING = timedelta(hours=3)
+# Under 3 h so the 07:00 retry always rescans after a 04:00 run that was killed.
+STALE_RUNNING = timedelta(hours=2)
 # trend type -> APIFY_LIMITS key for its maxResults
 TIKTOK_KINDS = {"hashtag": "tiktok_hashtags", "sound": "tiktok_sounds", "video": "tiktok_videos"}
 

@@ -24,6 +24,7 @@ TOKEN_ALERT_WINDOW = timedelta(days=7)
 MISFIRE_GRACE_S = 3600
 JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights", "trend_scan")
 NO_APIFY_TOKEN = "⚠️ APIFY_TOKEN yok, trend taraması yapılamadı."
+ANALYSIS_REFUSED = "⚠️ Trend incelemesi yapılmadı: bütçe limiti."
 # Story insights vanish when the story expires (24h), so they are saved hourly while it is live.
 STORY_METRICS = ("reach", "views", "replies", "shares", "total_interactions", "follows", "profile_visits", "navigation")
 
@@ -323,22 +324,47 @@ def make_scan(settings: Settings) -> Callable[[str, datetime, bool], TrendReport
     return run
 
 
-def make_analyze(settings: Settings) -> Callable[[TrendReport, TrendIdea], None]:
-    """Re-analyse one idea of a report in place with the real (paid) gateways."""
+def analyze_trend_idea(
+    settings: Settings, wa, report: TrendReport, idea: TrendIdea, now_utc: datetime, *, apify, claude, fal, guard
+) -> bool:
+    """Re-analyse one idea in place within the weekly trend limit and the daily/monthly budget.
 
-    def run(report: TrendReport, idea: TrendIdea) -> None:
+    On refusal nothing is paid for, the user is told, and False is returned (the caller saves nothing).
+    """
+    from keira.config import TREND_WEEKLY_LIMIT_USD
+    from keira.trends.scan import _week_spend, analyze_one, idea_reserve_usd
+
+    data_dir = Path(settings.data_dir)
+    reserve = idea_reserve_usd(idea)
+    if _week_spend(data_dir, report) + reserve > TREND_WEEKLY_LIMIT_USD or not guard.can_spend(
+        now_utc.astimezone(LA).date(), reserve, "trends"
+    ):
+        log.warning("trend analysis of %s/%s refused: budget limit", report.week, idea.id)
+        _alert(wa, ANALYSIS_REFUSED)
+        return False
+    analyze_one(report, idea, data_dir=data_dir, apify=apify, claude=claude, fal=fal)
+    return True
+
+
+def make_analyze(settings: Settings, wa) -> Callable[[TrendReport, TrendIdea], bool]:
+    """Re-analyse one idea of a report in place with the real (paid) gateways; False when refused."""
+
+    def run(report: TrendReport, idea: TrendIdea) -> bool:
+        from keira.budget import BudgetGuard
         from keira.claude_gateway import ClaudeGateway
         from keira.fal_gateway import FalGateway
         from keira.trends.apify import ApifyGateway
-        from keira.trends.scan import analyze_one
 
-        analyze_one(
+        return analyze_trend_idea(
+            settings,
+            wa,
             report,
             idea,
-            data_dir=Path(settings.data_dir),
+            datetime.now(timezone.utc),
             apify=ApifyGateway(settings),
             claude=ClaudeGateway(settings),
             fal=FalGateway(settings),
+            guard=BudgetGuard(Path(settings.data_dir) / "ledger.jsonl"),
         )
 
     return run
@@ -380,7 +406,8 @@ def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> No
             morning(settings, deps.wa, now_utc)
         finally:  # also when the summary was already seen and morning sent nothing
             if now_utc.astimezone(TR).weekday() == 6:
-                _safe("trend announcement", lambda: announce_due(settings, deps.wa, now_utc))
+                running = is_running("trend_scan")
+                _safe("trend announcement", lambda: announce_due(settings, deps.wa, now_utc, scan_running=running))
     elif name == "reminder":
         reminder(settings, deps.wa, now_utc)
     elif name == "publish":

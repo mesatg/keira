@@ -113,11 +113,12 @@ def create_app(
     run_day: Callable[[date], object] | None = None,
     scheduler=None,
     scan: Callable[[str, datetime, bool], TrendReport] | None = None,
-    analyze: Callable[[TrendReport, TrendIdea], None] | None = None,
+    analyze: Callable[[TrendReport, TrendIdea], bool] | None = None,
 ) -> FastAPI:
     """scheduler (a started-in-lifespan APScheduler) is optional; tests leave it out.
 
-    scan and analyze are the weekly trend scan and the one-idea re-analysis; None when Apify is not set up.
+    scan and analyze are the weekly trend scan and the one-idea re-analysis (False: refused by the budget,
+    nothing to save); None when Apify is not set up.
     """
 
     @asynccontextmanager
@@ -271,8 +272,8 @@ def create_app(
             if idea is None:
                 log.warning("trend idea %s/%s gone before analysis", week, idea_id)
                 return
-            analyze(fresh, idea)
-            save_report(settings.data_dir, fresh)
+            if analyze(fresh, idea):
+                save_report(settings.data_dir, fresh)
 
         background.add_task(jobs.with_lock, "trend_scan", work)
         return {"ok": True, "week": week, "idea": idea_id}
@@ -360,7 +361,7 @@ def build_default_app() -> FastAPI:
     run_day = jobs.serialize_days(jobs.make_run_day(settings))
     run_regen = jobs.regen_in_thread(settings, run_day, wa)
     scan = jobs.make_scan(settings) if settings.apify_token else None
-    analyze = jobs.make_analyze(settings) if settings.apify_token else None
+    analyze = jobs.make_analyze(settings, wa) if settings.apify_token else None
     scheduler = None
     if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":
         scheduler = BackgroundScheduler(timezone="UTC")

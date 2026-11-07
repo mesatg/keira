@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timezone
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from daydata import make_day
-from fakes import FakeInstagram, FakeWhatsApp
+from fakes import FakeApify, FakeClaude, FakeGateway, FakeInstagram, FakeWhatsApp
 from fastapi.testclient import TestClient
 
 from keira import jobs, store
@@ -107,7 +107,7 @@ def test_weekday_morning_sends_no_trend_message(tmp_path):
 def test_not_ready_sends_wait_message_then_link_after_scan(tmp_path):
     s = settings_for(tmp_path, apify_token="x")
     wa = FakeWhatsApp()
-    announce.announce_due(s, wa, SUNDAY_10_TR)
+    announce.announce_due(s, wa, SUNDAY_10_TR, scan_running=True)
     assert _texts(wa) == [WAIT]
     stub = load_report(tmp_path, WEEK)
     assert stub.status == "running" and stub.announce_pending and stub.attempts == 0
@@ -124,12 +124,58 @@ def test_not_ready_sends_wait_message_then_link_after_scan(tmp_path):
     assert final.announced_at is not None and not final.announce_pending
 
 
-def test_running_report_gets_wait_message_and_flag(tmp_path):
-    save_report(tmp_path, _report("running", finished_at=None))
+def test_fresh_running_report_gets_wait_message_once(tmp_path):
+    save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 6), finished_at=None))
+    s = settings_for(tmp_path, apify_token="x")
     wa = FakeWhatsApp()
-    announce.announce_due(settings_for(tmp_path, apify_token="x"), wa, SUNDAY_10_TR)
+    announce.announce_due(s, wa, SUNDAY_10_TR)
+    announce.announce_due(s, wa, SUNDAY_10_TR)  # already pending: no second wait text
     assert _texts(wa) == [WAIT]
     assert load_report(tmp_path, WEEK).announce_pending
+
+
+def test_stale_running_report_sends_failure_note(tmp_path):
+    save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 4, 59), finished_at=None))
+    wa = FakeWhatsApp()
+    announce.announce_due(settings_for(tmp_path, apify_token="x"), wa, SUNDAY_10_TR)
+    assert _texts(wa) == [scan.SCAN_FAILED_NOTE.format(reason="tarama tamamlanamadı")]
+    stored = load_report(tmp_path, WEEK)
+    assert stored.status == "failed" and stored.announced_at == SUNDAY_10_TR and not stored.announce_pending
+
+
+def test_no_report_and_no_scan_running_sends_failure_note(tmp_path):
+    wa = FakeWhatsApp()
+    jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), SUNDAY_10_TR)
+    assert _texts(wa)[-1] == scan.SCAN_FAILED_NOTE.format(reason="tarama tamamlanamadı")
+    stored = load_report(tmp_path, WEEK)
+    assert stored.status == "failed" and stored.announced_at is not None
+
+
+def test_morning_with_scan_in_progress_sends_wait_text(tmp_path):
+    wa = FakeWhatsApp()
+    lock = jobs._LOCKS["trend_scan"]
+    lock.acquire()
+    try:
+        jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), SUNDAY_10_TR)
+    finally:
+        lock.release()
+    assert _texts(wa)[-1] == WAIT
+    assert load_report(tmp_path, WEEK).announce_pending
+
+
+def test_announcement_does_not_overwrite_a_newer_report(tmp_path):
+    save_report(tmp_path, _report())
+
+    class SavingWhatsApp(FakeWhatsApp):
+        def send_text(self, text):
+            super().send_text(text)
+            newer = load_report(tmp_path, WEEK)
+            newer.notes.append("saved meanwhile")
+            save_report(tmp_path, newer)
+
+    announce.announce_due(settings_for(tmp_path), SavingWhatsApp(), SUNDAY_10_TR)
+    stored = load_report(tmp_path, WEEK)
+    assert stored.notes == ["saved meanwhile"] and stored.announced_at == SUNDAY_10_TR
 
 
 def test_failed_scan_sends_failure_note(tmp_path):
@@ -243,7 +289,7 @@ class _NoGuard:
 
 def test_scan_week_treats_announcement_stub_as_fresh_and_keeps_pending(tmp_path):
     s = settings_for(tmp_path, apify_token="x")
-    announce.announce_due(s, FakeWhatsApp(), SUNDAY_10_TR)
+    announce.announce_due(s, FakeWhatsApp(), SUNDAY_10_TR, scan_running=True)
     stub = load_report(tmp_path, WEEK)
     # minutes after the stub: a real scan still starts (here it is refused by the budget guard)
     report = scan.scan_week(WEEK, utc(2026, 11, 8, 7, 5), data_dir=tmp_path, apify=None, claude=None, fal=None,
@@ -340,6 +386,7 @@ def test_admin_analyze_one_idea_saves_report(tmp_path):
     def fake_analyze(report, idea):
         seen.append(idea.id)
         idea.analysis_note = "inceleme yapılamadı"
+        return idea.id == "idea-1"  # idea-2: refused by the budget, nothing saved
 
     client = _client(tmp_path, analyze=fake_analyze)
     h = {"Authorization": "Bearer adm"}
@@ -355,3 +402,35 @@ def test_admin_analyze_one_idea_saves_report(tmp_path):
     ok = client.post(f"/admin/trends/{WEEK}/analyze/idea-1", headers=h)
     assert ok.status_code == 200 and seen == ["idea-1"]
     assert load_report(tmp_path, WEEK).ideas[1].analysis_note == "inceleme yapılamadı"
+    assert client.post(f"/admin/trends/{WEEK}/analyze/idea-2", headers=h).status_code == 200
+    assert seen == ["idea-1", "idea-2"] and load_report(tmp_path, WEEK).ideas[2].analysis_note is None
+
+
+def _analyze_with(tmp_path, guard):
+    report = _report()
+    wa, apify, claude = FakeWhatsApp(), FakeApify({}), FakeClaude([])
+    done = jobs.analyze_trend_idea(
+        settings_for(tmp_path), wa, report, report.ideas[1], SUNDAY_10_TR,
+        apify=apify, claude=claude, fal=FakeGateway([]), guard=guard,
+    )
+    return done, wa, apify, claude, report
+
+
+def test_admin_analysis_refused_by_budget_guard_makes_no_paid_call(tmp_path):
+    done, wa, apify, claude, report = _analyze_with(tmp_path, _NoGuard())
+    assert done is False and apify.calls == [] and claude.calls == []
+    assert _texts(wa) == ["⚠️ Trend incelemesi yapılmadı: bütçe limiti."]
+    assert report.ideas[1].analysis_note is None and load_report(tmp_path, WEEK) is None
+
+
+class _YesGuard:
+    def can_spend(self, *a):
+        return True
+
+
+def test_admin_analysis_refused_by_weekly_trend_limit(tmp_path):
+    row = {"ts": utc(2026, 11, 8, 2).isoformat(), "service": "apify", "kind": "trends", "usd": 4.99, "label": "x"}
+    (tmp_path / "ledger.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    done, wa, apify, claude, _ = _analyze_with(tmp_path, _YesGuard())
+    assert done is False and apify.calls == [] and claude.calls == []
+    assert _texts(wa) == ["⚠️ Trend incelemesi yapılmadı: bütçe limiti."]

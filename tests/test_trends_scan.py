@@ -579,6 +579,14 @@ def test_stale_running_report_counts_as_failed_attempt(tmp_path):
     assert apify.calls and report.status == "done" and report.attempts == 2
 
 
+def test_killed_04_run_is_rescanned_by_07_retry(tmp_path):
+    _running_report(tmp_path, age=timedelta(hours=3), attempts=1)
+    started = load_report(tmp_path, WEEK).started_at
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify, now=started + timedelta(hours=3))  # exactly 04:00 -> 07:00
+    assert apify.calls and report.status == "done" and report.attempts == 2
+
+
 def test_stale_running_report_after_two_attempts_stops(tmp_path):
     _running_report(tmp_path, age=timedelta(hours=4), attempts=2)
     apify = _apify(tmp_path)
