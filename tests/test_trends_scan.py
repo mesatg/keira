@@ -382,6 +382,42 @@ def test_unexpected_exception_saves_failed(tmp_path, monkeypatch):
     assert load_report(tmp_path, WEEK).status == "failed"
 
 
+def _with_samples(idea, n=2):
+    idea.signals[0].sample_videos = [
+        SampleVideo(url=f"https://v/{k}", download_url=f"https://cdn/{k}.mp4", views=1, likes=1, comments=0, shares=0)
+        for k in range(n)
+    ]
+
+
+def test_failed_reanalysis_keeps_previous_analysis_and_frames(tmp_path):
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    idea = report.ideas[0]
+    before = (idea.analysis, list(idea.frame_names), idea.analysis_note)
+    assert before[0] is not None and before[1]
+    frames = trends_dir(tmp_path, WEEK) / "frames" / idea.id
+    on_disk = sorted(p.name for p in frames.iterdir())
+    _with_samples(idea, n=1)  # the new attempt would make only 5 frames
+
+    claude = FakeClaude([ClaudeError("bad"), ClaudeError("bad again")])
+    scan.analyze_one(report, idea, data_dir=tmp_path, apify=apify, claude=claude, fal=FakeGateway([{"text": "t"}] * 5))
+
+    assert (idea.analysis, idea.frame_names, idea.analysis_note) == before
+    assert sorted(p.name for p in frames.iterdir()) == on_disk
+
+
+def test_failed_first_analysis_sets_note(tmp_path):
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    idea = report.ideas[0]
+    idea.analysis = None
+    idea.frame_names = []
+    _with_samples(idea)
+    scan.analyze_one(report, idea, data_dir=tmp_path, apify=apify, claude=FakeClaude([ClaudeError("bad"), ClaudeError("bad again")]), fal=FakeGateway([{"text": "t"}] * 5))
+
+    assert idea.analysis is None and idea.analysis_note == scan.ANALYSIS_FAILED and idea.frame_names == []
+
+
 def test_analyze_one_uses_existing_download_urls(tmp_path):
     apify = _apify(tmp_path)
     report, _ = _run(tmp_path, apify)

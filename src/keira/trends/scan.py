@@ -1,4 +1,5 @@
 """Weekly trend scan: collect from Apify, score, analyse the top ideas, all within the weekly budget."""
+import contextlib
 import json
 import shutil
 from datetime import UTC, datetime, timedelta
@@ -155,24 +156,27 @@ def analyze_one(
     persona: str | None = None,
 ) -> None:
     """Samples, frames, transcripts and analysis for one idea, in place.
-    Any Apify, media, file or Claude failure leaves analysis_note = "inceleme yapılamadı"."""
+
+    New frames are built in a temp dir and replace frames/<idea_id>/ only after the analysis
+    succeeds. On any Apify, media, file or Claude failure a previous analysis (with its frames)
+    is kept; with no previous analysis, analysis_note explains why there is none."""
     week_dir = trends_dir(data_dir, report.week)
     tmp = week_dir / "tmp" / idea.id
+    new_frames = tmp / "frames"
     frames_dir = week_dir / "frames" / idea.id
     try:
         samples = _downloadable(idea)
         if not samples:
             run_input = _sample_input(idea)
             if run_input is None:
-                idea.analysis = None
-                idea.analysis_note = NO_SAMPLES
+                _failed(idea, NO_SAMPLES)
                 return
             items = _run(apify, data_dir, report, "tiktok_videos", run_input, f"samples:{idea.id}")
             fetched = [v for v in from_tiktok_samples(items) if v.download_url]
             samples = fetched[: APIFY_LIMITS["samples_per_idea"]]
 
-        shutil.rmtree(frames_dir, ignore_errors=True)
-        frames_dir.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(new_frames, ignore_errors=True)
+        new_frames.mkdir(parents=True, exist_ok=True)
         analysed: list[AnalyzedSample] = []
         names: list[str] = []
         for i, sample in enumerate(samples):
@@ -188,20 +192,31 @@ def analyze_one(
             final = []
             for frame in extracted:
                 name = f"frame_{len(names)}.jpg"
-                frame.replace(frames_dir / name)
+                frame.replace(new_frames / name)
                 names.append(name)
-                final.append(frames_dir / name)
+                final.append(new_frames / name)
             analysed.append(AnalyzedSample(sample=sample, frames=final, transcript=text))
-        idea.frame_names = names
         if not analysed:
             raise MediaError("no usable sample video")
-        idea.analysis = analyze_idea(idea, analysed, claude, persona if persona is not None else persona_text())
+        analysis = analyze_idea(idea, analysed, claude, persona if persona is not None else persona_text())
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        frames_dir.parent.mkdir(parents=True, exist_ok=True)
+        new_frames.replace(frames_dir)
+        idea.analysis = analysis
+        idea.frame_names = names
         idea.analysis_note = None
     except (ApifyError, MediaError, ClaudeError, OSError):
-        idea.analysis = None
-        idea.analysis_note = ANALYSIS_FAILED
+        _failed(idea, ANALYSIS_FAILED)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            tmp.parent.rmdir()  # only when no other idea is using it
+
+
+def _failed(idea: TrendIdea, note: str) -> None:
+    """A failed (re-)analysis keeps any previous analysis; only a first attempt gets the note."""
+    if idea.analysis is None:
+        idea.analysis_note = note
 
 
 def _collect(report: TrendReport, data_dir: Path, apify, now_utc: datetime) -> tuple[list, bool, bool]:
