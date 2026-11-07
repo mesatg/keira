@@ -273,6 +273,10 @@ def create_app(
                 log.warning("trend idea %s/%s gone before analysis", week, idea_id)
                 return
             if analyze(fresh, idea):
+                # the announcement may have changed its fields during the analysis: the saved ones win
+                current = load_report(settings.data_dir, week)
+                if current is not None:
+                    fresh.announce_pending, fresh.announced_at = current.announce_pending, current.announced_at
                 save_report(settings.data_dir, fresh)
 
         background.add_task(jobs.with_lock, "trend_scan", work)

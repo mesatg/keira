@@ -7,7 +7,7 @@ from keira.config import Settings
 from keira.schedule import TR
 from keira.trends.models import TrendReport
 from keira.trends.report import announcement_text, list_weeks, load_report, new_token, save_report
-from keira.trends.scan import SCAN_FAILED_NOTE, STALE_RUNNING
+from keira.trends.scan import SCAN_FAILED_NOTE
 
 log = logging.getLogger(__name__)
 
@@ -53,29 +53,20 @@ def _deliver(settings: Settings, wa, report: TrendReport, now_utc: datetime) -> 
         _update(settings, report, announce_pending=True)
 
 
-def _in_progress(report: TrendReport | None, now_utc: datetime, scan_running: bool) -> bool:
-    if scan_running:
-        return True
-    return (
-        report is not None
-        and report.status == "running"
-        and report.attempts > 0
-        and now_utc - report.started_at <= STALE_RUNNING
-    )
-
-
 def announce_due(settings: Settings, wa, now_utc: datetime, *, scan_running: bool = False) -> None:
     """The Sunday 10:00 TR action, sent right after the morning messages.
 
-    scan_running: the trend_scan job lock is held. Only a scan really in progress gets the wait text;
-    a missed, killed or stale scan is announced as failed so the user is never left waiting.
+    scan_running: the trend_scan job lock is held. Every scan runs under that lock, so it is the only proof
+    that a missing or "running" report is still being made: then the wait text goes out. Without it the
+    scan was missed or killed and is announced as failed, so the user is never left waiting.
     """
     with _LOCK:
         week = trend_week(now_utc)
         report = load_report(settings.data_dir, week)
         if report is not None and report.announced_at is not None:
             return
-        if _in_progress(report, now_utc, scan_running):
+        unfinished = report is None or report.status == "running"
+        if unfinished and scan_running:
             if report is None:  # a placeholder so the flag persists; scan_week treats attempts == 0 as fresh
                 report = TrendReport(
                     week=week, token=new_token(), status="running", started_at=now_utc, finished_at=None,
@@ -87,7 +78,7 @@ def announce_due(settings: Settings, wa, now_utc: datetime, *, scan_running: boo
             return
         if report is None and not settings.apify_token:
             return  # no scan can run: the missing-token alert already told the user
-        if report is None or report.status == "running":
+        if unfinished:
             report = report or TrendReport(
                 week=week, token=new_token(), status="failed", started_at=now_utc, finished_at=None,
                 attempts=0, notes=[], ideas=[], spent_usd=0.0,

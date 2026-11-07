@@ -124,14 +124,30 @@ def test_not_ready_sends_wait_message_then_link_after_scan(tmp_path):
     assert final.announced_at is not None and not final.announce_pending
 
 
-def test_fresh_running_report_gets_wait_message_once(tmp_path):
+def test_running_report_with_scan_lock_gets_wait_message_once(tmp_path):
     save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 6), finished_at=None))
     s = settings_for(tmp_path, apify_token="x")
     wa = FakeWhatsApp()
-    announce.announce_due(s, wa, SUNDAY_10_TR)
-    announce.announce_due(s, wa, SUNDAY_10_TR)  # already pending: no second wait text
+    announce.announce_due(s, wa, SUNDAY_10_TR, scan_running=True)
+    announce.announce_due(s, wa, SUNDAY_10_TR, scan_running=True)  # already pending: no second wait text
     assert _texts(wa) == [WAIT]
     assert load_report(tmp_path, WEEK).announce_pending
+
+
+def test_fresh_running_report_without_scan_lock_is_a_dead_scan(tmp_path):
+    save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 6, 30), finished_at=None))
+    wa = FakeWhatsApp()
+    announce.announce_due(settings_for(tmp_path, apify_token="x"), wa, SUNDAY_10_TR)  # 30 min old, lock free
+    assert _texts(wa) == [scan.SCAN_FAILED_NOTE.format(reason="tarama tamamlanamadı")]
+    assert load_report(tmp_path, WEEK).status == "failed"
+
+
+def test_finished_report_is_announced_even_while_lock_is_held(tmp_path):
+    save_report(tmp_path, _report("partial"))
+    wa = FakeWhatsApp()
+    announce.announce_due(settings_for(tmp_path), wa, SUNDAY_10_TR, scan_running=True)
+    assert _texts(wa)[0].startswith("📊 Haftanın trend raporu hazır")
+    assert load_report(tmp_path, WEEK).announced_at == SUNDAY_10_TR
 
 
 def test_stale_running_report_sends_failure_note(tmp_path):
@@ -404,6 +420,21 @@ def test_admin_analyze_one_idea_saves_report(tmp_path):
     assert load_report(tmp_path, WEEK).ideas[1].analysis_note == "inceleme yapılamadı"
     assert client.post(f"/admin/trends/{WEEK}/analyze/idea-2", headers=h).status_code == 200
     assert seen == ["idea-1", "idea-2"] and load_report(tmp_path, WEEK).ideas[2].analysis_note is None
+
+
+def test_admin_analysis_keeps_announcement_fields_set_meanwhile(tmp_path):
+    save_report(tmp_path, _report())
+
+    def analyze_while_announcing(report, idea):
+        announce.announce_due(settings_for(tmp_path), FakeWhatsApp(), SUNDAY_10_TR)  # runs during the analysis
+        idea.analysis_note = "inceleme yapılamadı"
+        return True
+
+    client = _client(tmp_path, analyze=analyze_while_announcing)
+    assert client.post(f"/admin/trends/{WEEK}/analyze/idea-1", headers={"Authorization": "Bearer adm"}).status_code == 200
+    stored = load_report(tmp_path, WEEK)
+    assert stored.ideas[1].analysis_note == "inceleme yapılamadı"
+    assert stored.announced_at == SUNDAY_10_TR and not stored.announce_pending
 
 
 def _analyze_with(tmp_path, guard):
