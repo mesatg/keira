@@ -81,6 +81,4 @@ class TrendReport(BaseModel):
     notes: list[str]
     ideas: list[TrendIdea]
     spent_usd: float
-    announced_at: datetime | None = None
-    announce_pending: bool = False
     failure: str | None = None

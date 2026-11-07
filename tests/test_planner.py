@@ -54,14 +54,14 @@ def user_text(call) -> str:
 
 
 def test_plan_day_passes_context():
-    claude = FakeClaude([valid_plan(MON, True)])
+    claude = FakeClaude([valid_plan(MON, False)])
     out = plan_day(claude, load_character(), MON, ARC, LOG, "sunny, 18–27°C")
     assert out.date == MON
     call = claude.calls[0]
     assert call["kind"] == "plan_day" and call["effort"] == "high" and call["schema"] is DayPlan
     text = user_text(call)
     assert "Monday 2026-10-26" in text
-    assert "post day: yes" in text and "reels day: no" in text
+    assert "post day" not in text and "reels day: no" in text  # MON is the arc's post_day: still no post
     assert "beat 0" in text and ARC.title in text
     assert "sunny, 18–27°C" in text
     assert "NEWEST: found a green scarf" in text
@@ -72,12 +72,12 @@ def test_plan_day_non_feed_day_and_unknown_weather():
     claude = FakeClaude([valid_plan(TUE, False)])
     plan_day(claude, load_character(), TUE, ARC, [], None)
     text = user_text(claude.calls[0])
-    assert "post day: no" in text and "reels day: yes" in text
+    assert "post day" not in text and "reels day: yes" in text
     assert "unknown" in text
 
 
 def test_plan_day_retries_once_on_invalid():
-    claude = FakeClaude([invalid_plan(MON), valid_plan(MON, True)])
+    claude = FakeClaude([invalid_plan(MON), valid_plan(MON, False)])
     out = plan_day(claude, load_character(), MON, ARC, LOG, None)
     assert out.date == MON
     assert len(claude.calls) == 2
@@ -86,6 +86,19 @@ def test_plan_day_retries_once_on_invalid():
     assert invalid_plan(MON).model_dump_json() in second
     assert "NEWEST: found a green scarf" in second and "Monday 2026-10-26" in second
     assert claude.calls[0]["system"] == claude.calls[1]["system"]
+
+
+def test_plan_day_rejects_post_items_even_on_the_arcs_post_day():
+    claude = FakeClaude([valid_plan(MON, True), valid_plan(MON, True)])
+    with pytest.raises(ClaudeError, match="post items not allowed"):
+        plan_day(claude, load_character(), MON, ARC, LOG, None)
+    assert "post items not allowed" in user_text(claude.calls[1])
+
+
+def test_system_prompt_asks_for_stories_only():
+    s = build_system_prompt(load_character())
+    assert 'Plans contain stories only: never add items with kind "feed"' in s
+    assert "photo dump of 3 to 7 items" not in s and "post day: yes" not in s
 
 
 def test_plan_day_gives_up_after_second_invalid():
@@ -217,7 +230,7 @@ def test_system_prompt_full_life_menu():
 
 
 def test_plan_day_passes_creator_note():
-    claude = FakeClaude([valid_plan(MON, True)])
+    claude = FakeClaude([valid_plan(MON, False)])
     plan_day(claude, load_character(), MON, ARC, LOG, "sunny", note="day after halloween")
     assert "Direction from the creator (follow it): day after halloween" in claude.calls[0]["content"]
 

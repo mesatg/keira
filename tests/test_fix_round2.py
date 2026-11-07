@@ -1,6 +1,6 @@
 from datetime import datetime, time, timedelta, timezone
 
-from daydata import D, make_day
+from daydata import D, approve_posts, make_day
 from fakes import FakeInstagram, FakeWhatsApp
 from test_app_webhook import make_client, payload, post
 from test_publisher_fixes import alerts, at, tick
@@ -61,15 +61,17 @@ def test_reject_during_wait_finished_prevents_story_publish(tmp_path):
 def test_reject_during_wait_finished_prevents_carousel_publish(tmp_path):
     make_day(tmp_path, posts=3, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
+    approve_posts(tmp_path)
 
     class RejectsMidway(FakeInstagram):
         def wait_finished(self, container_id, **kw):
             if "create_image" in [c[0] for c in self.calls]:
-                approval.apply_decision(tmp_path, D, "post_3", "rejected")
+                store.update_item(tmp_path, D, "post_3", decision="rejected")
             super().wait_finished(container_id, **kw)
 
     ig, wa = RejectsMidway(), FakeWhatsApp()
     assert tick(at(12, 5), tmp_path, ig, wa, publish_posts=True) == ["story_1"]
+    assert "create_carousel" in [c[0] for c in ig.calls]  # the race really happened
     assert [c[0] for c in ig.calls].count("publish") == 1  # only the story
     st = store.item_status(tmp_path, D)
     assert all("published_id" not in st[f"post_{i}"] and "publish_state" not in st[f"post_{i}"] for i in (1, 2, 3))
@@ -78,6 +80,7 @@ def test_reject_during_wait_finished_prevents_carousel_publish(tmp_path):
 def test_carousel_stuck_publishing_is_never_republished(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
+    approve_posts(tmp_path)
     publisher.ensure_media_tokens(tmp_path, D)
     store.update_item(tmp_path, D, "post_1", publish_state="publishing")
     store.update_item(tmp_path, D, "post_2", publish_state="publishing")

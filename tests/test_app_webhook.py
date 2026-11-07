@@ -76,12 +76,13 @@ def test_webhook_ignores_other_numbers(tmp_path):
     assert wa.sent == []
 
 
-def test_approve_all_marks_every_ready_item(tmp_path):
+def test_approve_all_marks_every_ready_story(tmp_path):
     make_day(tmp_path, posts=1)
     client, wa, _ = make_client(tmp_path)
     assert post(client, payload("approve_all:2026-11-04")).status_code == 200
     st = store.item_status(tmp_path, D)
-    assert {e["decision"] for e in st.values()} == {"approved"} and len(st) == 3
+    assert st["story_1"]["decision"] == st["story_2"]["decision"] == "approved"
+    assert "decision" not in st["post_1"]  # posts are approved in chat
     assert wa.sent == [("send_text", ("✅ Onaylandı",))]
 
 

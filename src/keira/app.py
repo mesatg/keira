@@ -14,9 +14,9 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Qu
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 from keira import approval, jobs, store
+from keira.budget import BudgetGuard
 from keira.config import Settings
 from keira.publisher import media_path
-from keira.trends import announce
 from keira.trends.models import TrendIdea, TrendReport
 from keira.trends.report import frame_path, list_weeks, load_report, render_html, render_index, save_report
 from keira.whatsapp import parse_webhook, verify_signature
@@ -166,12 +166,6 @@ def create_app(
     async def raw_body(request: Request) -> bytes:
         return await request.body()
 
-    def flush_trend_announcement() -> None:
-        try:
-            announce.flush_pending(settings, wa)
-        except Exception:
-            log.exception("pending trend announcement flush failed")
-
     @app.post("/webhook")
     def webhook(
         background: BackgroundTasks,
@@ -190,11 +184,9 @@ def create_app(
         except Exception:
             log.exception("webhook parsing failed")
             return {"ok": True}
-        owner_wrote = False
         for msg in messages:
             if not settings.wa_to or msg.from_number != settings.wa_to:
                 continue
-            owner_wrote = True
             try:
                 regen_day = approval.handle_incoming(
                     settings.data_dir, wa, msg.kind, msg.value, base_url=settings.public_base_url
@@ -204,8 +196,6 @@ def create_app(
                 continue
             if regen_day is not None:
                 background.add_task(run_regen, regen_day)
-        if owner_wrote:
-            background.add_task(flush_trend_announcement)
         return {"ok": True}
 
     @app.get("/media/{token}")
@@ -253,19 +243,23 @@ def create_app(
             raise HTTPException(status_code=409, detail="job already running")
         now = datetime.now(timezone.utc)
         background.add_task(
-            jobs.with_lock, "trend_scan", lambda: jobs.trend_scan(settings, wa, scan, now, force=force)
+            jobs.with_lock, "trend_scan", lambda: jobs.trend_scan(scan, now, force=force)
         )
         return {"ok": True, "job": "trend_scan", "force": force}
 
     @app.post("/admin/trends/{week}/analyze/{idea_id}", dependencies=[Depends(require_admin)])
     def admin_trends_analyze(week: str, idea_id: str, background: BackgroundTasks) -> dict:
         report = load_report(settings.data_dir, week)
-        if report is None or not any(i.id == idea_id for i in report.ideas):
+        idea = next((i for i in report.ideas if i.id == idea_id), None) if report is not None else None
+        if idea is None:
             raise HTTPException(status_code=404)
         if analyze is None:
             raise HTTPException(status_code=503, detail="trend analysis not configured")
         if jobs.is_running("trend_scan"):
             raise HTTPException(status_code=409, detail="job already running")
+        guard = BudgetGuard(Path(settings.data_dir) / "ledger.jsonl")
+        if not jobs.trend_analysis_allowed(settings, report, idea, datetime.now(timezone.utc), guard):
+            return {"ok": False, "reason": "budget"}  # told here, never on WhatsApp
 
         def work() -> None:
             fresh = load_report(settings.data_dir, week)  # reread under the lock: a scan may have saved since
@@ -274,10 +268,6 @@ def create_app(
                 log.warning("trend idea %s/%s gone before analysis", week, idea_id)
                 return
             if analyze(fresh, idea):
-                # the announcement may have changed its fields during the analysis: the saved ones win
-                current = load_report(settings.data_dir, week)
-                if current is not None:
-                    fresh.announce_pending, fresh.announced_at = current.announce_pending, current.announced_at
                 save_report(settings.data_dir, fresh)
 
         background.add_task(jobs.with_lock, "trend_scan", work)
@@ -366,7 +356,7 @@ def build_default_app() -> FastAPI:
     run_day = jobs.serialize_days(jobs.make_run_day(settings))
     run_regen = jobs.regen_in_thread(settings, run_day, wa)
     scan = jobs.make_scan(settings) if settings.apify_token else None
-    analyze = jobs.make_analyze(settings, wa) if settings.apify_token else None
+    analyze = jobs.make_analyze(settings) if settings.apify_token else None
     scheduler = None
     if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":
         scheduler = BackgroundScheduler(timezone="UTC")

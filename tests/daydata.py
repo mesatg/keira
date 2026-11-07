@@ -42,3 +42,10 @@ def make_day(data_dir, d=D, stories=(time(8), time(11, 30)), posts=0, ready=True
         if ready:
             store.mark_item(data_dir, d, item.id, "ready")
     return items
+
+
+def approve_posts(data_dir, d=D):
+    """Approve the day's post items the way a pin does (posts are approved in chat, never on WhatsApp)."""
+    for item_id in store.item_status(data_dir, d):
+        if item_id.startswith("post_"):
+            store.update_item(data_dir, d, item_id, decision="approved")

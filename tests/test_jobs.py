@@ -68,7 +68,7 @@ def test_morning_order_template_summary_buttons(tmp_path):
     wa = FakeWhatsApp()
     jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
     assert [m for m, _ in wa.sent] == ["send_template", "send_text", "send_buttons"]
-    assert wa.sent[0][1] == ("keira_morning", "tr", ["5 story, 1 post"])
+    assert wa.sent[0][1] == ("keira_morning", "tr", ["5 story"])  # posts are handled in chat
     assert wa.sent[1][1] == ("OZET",)
     assert wa.sent[2][1] == (
         "Onay",

@@ -311,10 +311,6 @@ def _publish_posts(
                 _fail(data_dir, wa, d, ids, "post", str(e) or type(e).__name__)
             return [], False
         return ["post_1"], False
-    if publish_posts and d < now_la.date() and not first.get("held_reported"):
-        for i in ready:
-            store.update_item(data_dir, d, i, held_reported=True)
-        _alert(wa, f"ℹ️ {d.isoformat()} postu onaylanmadığı için yayınlanmadı.")
     return [], False
 
 

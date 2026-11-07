@@ -565,17 +565,6 @@ def test_forced_rerun_without_tiktok_restores_good_report(tmp_path):
     assert second.notes == ["yeniden tarama başarısız: Apify verisi alınamadı"]
 
 
-def test_forced_rerun_carries_announcement_state(tmp_path):
-    first, _ = _run(tmp_path, _apify(tmp_path))
-    first.announced_at = _now()
-    first.announce_pending = True
-    save_report(tmp_path, first)
-    second, _ = _run(tmp_path, _apify(tmp_path), force=True)
-
-    assert second.attempts == 2
-    assert second.announced_at == first.announced_at and second.announce_pending is True
-
-
 def test_file_error_marks_idea_and_continues(tmp_path, monkeypatch):
     def missing_frames(video: Path, out_dir: Path, n: int = 5) -> list[Path]:
         return [out_dir / "frame_0.jpg"]  # never written: moving it raises FileNotFoundError

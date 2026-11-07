@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 
 from keira.trends.models import (
@@ -10,7 +11,6 @@ from keira.trends.models import (
     TrendSignal,
 )
 from keira.trends.report import (
-    announcement_text,
     frame_path,
     list_weeks,
     load_report,
@@ -105,7 +105,6 @@ def test_token_and_week_are_url_encoded():
     idea.frame_names = ["frame_0.jpg"]
     assert "?t=a%26b%20c" in render_html(rep)
     assert "?t=a%26b%20c" in render_index([rep])
-    assert "?t=a%26b%20c" in announcement_text(rep, "https://k.example")
 
 
 def test_load_report_corrupt_returns_none(tmp_path):
@@ -132,16 +131,15 @@ def test_html_marks_missing_parts_and_declining():
     assert "geç kalındı" in html
 
 
-def test_announcement_text_exact():
-    ideas = [_idea(i, analysed=i < 2, title=f"T{i}") for i in range(5)]
-    text = announcement_text(_report(ideas), "https://k.example")
-    assert text == ("📊 Haftanın trend raporu hazır: 5 trend, 2'i detaylı incelendi. "
-                    "İlk 3: T0, T1, T2. Link: https://k.example/trends/2026-11-08?t=tok")
-
-
-def test_announcement_includes_notes_line():
-    text = announcement_text(_report([_idea(0)], notes=["a", "b"]), "https://k.example")
-    assert text.endswith("\nNot: a; b")
+def test_old_report_with_announcement_fields_still_loads(tmp_path):
+    rep = _report([_idea(0)])
+    body = rep.model_dump(mode="json") | {"announced_at": "2026-11-08T07:00:00+00:00", "announce_pending": True}
+    d = trends_dir(tmp_path, rep.week)
+    d.mkdir(parents=True)
+    (d / "report.json").write_text(json.dumps(body), encoding="utf-8")
+    loaded = load_report(tmp_path, rep.week)
+    assert loaded is not None and loaded.ideas == rep.ideas
+    assert not hasattr(loaded, "announce_pending")
 
 
 def test_frame_path_rejects_traversal(tmp_path):

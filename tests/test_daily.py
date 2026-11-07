@@ -14,7 +14,7 @@ from keira.fal_gateway import GatewayError
 from keira.content import DayPlan, PlannedItem, QAResult, WeeklyArc
 from keira.daily import run_day
 from keira.lora import LoraInfo
-from keira.store import item_status, load_plan, save_arc, save_plan
+from keira.store import item_status, load_plan, save_arc, save_plan, update_item
 
 MON = date(2026, 10, 26)
 
@@ -87,16 +87,13 @@ def go(env, claude, fal, tmp_path, today=MON):
 
 
 def test_run_day_happy_path(tmp_path, env):
-    claude = FakeClaude([arc(), make_plan()] + [ok()] * 8)
-    fal = FakeGateway([render_result()] * 8)
+    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
+    fal = FakeGateway([render_result()] * 5)
     report = go(env, claude, fal, tmp_path)
-    assert len(report.ready) == 8 and not report.failed
+    assert len(report.ready) == 5 and not report.failed
     items = tmp_path / "days" / "2026-10-26" / "items"
     assert Image.open(items / "story_1.png").size == (1080, 1920)
-    assert Image.open(items / "post_1.png").size == (1080, 1350)
     assert fal.calls[0][1]["image_size"] == "portrait_16_9"
-    assert fal.calls[-1][1]["image_size"] == "portrait_4_3"
-    assert Image.open(items / "post_3.png").size == (1080, 1350)
     summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
     assert "18:00 TR / 08:00 LA" in summary and "26 Ekim" in summary and "The Thrift Quest" in summary
     assert "✋ Bugün elle:" in summary and "poll sticker" in summary
@@ -104,13 +101,13 @@ def test_run_day_happy_path(tmp_path, env):
 
 
 def test_run_day_resumes_without_repaying(tmp_path, env):
-    claude = FakeClaude([arc(), make_plan()] + [ok()] * 8)
-    fal = FakeGateway([render_result()] * 8)
+    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
+    fal = FakeGateway([render_result()] * 5)
     go(env, claude, fal, tmp_path)
     n_fal, n_claude = len(fal.calls), len(claude.calls)
     report = go(env, claude, fal, tmp_path)
     assert (len(fal.calls), len(claude.calls)) == (n_fal, n_claude)
-    assert len(report.ready) == 8
+    assert len(report.ready) == 5
 
 
 def test_qa_mirror_fix_costs_nothing(tmp_path, env):
@@ -310,19 +307,18 @@ def test_photo_dump_renders_all_posts_at_feed_size(tmp_path, env):
         assert Image.open(items / f"post_{i}.png").size == (1080, 1350)
     assert [c[1]["image_size"] for c in fal.calls[3:]] == ["portrait_4_3"] * 3
     summary = (tmp_path / "days" / "2026-10-26" / "summary_tr.md").read_text(encoding="utf-8")
-    assert "3 story + 1 post (3 foto)" in summary
-    assert "Post: hello #virtualcreator (+2 foto)" in summary
-    assert "post_2" not in summary
+    assert summary.splitlines()[0].endswith("— 3 story")
+    assert "post" not in summary.lower()  # posts are handled in chat
 
 
-def test_summary_without_post_and_single_photo():
+def test_summary_shows_stories_only():
     from keira.daily import DayReport, summary_tr
 
     plan = make_plan(feed=False, stories=2)
     text = summary_tr(plan, DayReport(date=MON))
     assert text.splitlines()[0].endswith("— 2 story") and "post" not in text.lower()
-    one = summary_tr(make_plan(stories=2, photos=1), DayReport(date=MON))
-    assert "2 story + 1 post (1 foto)" in one and "(+" not in one
+    with_post = summary_tr(make_plan(stories=2, photos=1), DayReport(date=MON))
+    assert with_post == text  # a post never shows in the WhatsApp summary
 
 
 def test_overlay_position_reaches_compose(tmp_path, env, monkeypatch):
@@ -359,13 +355,14 @@ def test_pinned_post_joins_the_day_without_rendering(tmp_path, env):
     claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
     fal = FakeGateway([render_result()] * 5)
     report = go(env, claude, fal, tmp_path)
-    assert "post day: no" in claude.calls[1]["content"]
+    assert "post day" not in claude.calls[1]["content"]
     assert len(fal.calls) == 5  # stories only
     plan = load_plan(tmp_path, MON)
     feeds = [i for i in plan.items if i.kind == "feed"]
     assert [f.id for f in feeds] == ["post_1", "post_2"] and feeds[0].la_time == time(10)
     st = item_status(tmp_path, MON)
     assert st["post_1"]["status"] == "ready" and st["post_1"]["note"] == "pinned"
+    assert st["post_1"]["decision"] == "approved" and st["post_2"]["decision"] == "approved"  # approved in chat
     items = tmp_path / "days" / "2026-10-26" / "items"
     assert Image.open(items / "post_2.png").getpixel((0, 0)) == (0, 0, 255)
     assert "post_1" in report.ready and "post_2" in report.ready
@@ -377,3 +374,12 @@ def test_pinned_post_replaces_posts_of_an_existing_plan(tmp_path, env):
     go(env, FakeClaude([ok()] * 5), FakeGateway([render_result()] * 5), tmp_path)
     plan = load_plan(tmp_path, MON)
     assert [i.id for i in plan.items if i.kind == "feed"] == ["post_1", "post_2"]
+
+
+def test_pinned_post_already_imported_gets_approved_on_the_next_run(tmp_path, env):
+    seed(tmp_path, make_plan(feed=False))
+    _pin(tmp_path)
+    go(env, FakeClaude([ok()] * 5), FakeGateway([render_result()] * 5), tmp_path)
+    update_item(tmp_path, MON, "post_2", decision=None)  # imported before pins counted as approved
+    go(env, FakeClaude([]), FakeGateway([]), tmp_path)
+    assert item_status(tmp_path, MON)["post_2"]["decision"] == "approved"

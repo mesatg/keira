@@ -15,16 +15,14 @@ from keira import approval, store
 from keira.config import TR_MORNING, TR_PRODUCE, TR_REMINDER, Settings
 from keira.publisher import ensure_media_tokens, publish_due
 from keira.schedule import LA, TR
-from keira.trends.announce import after_scan, announce_due, trend_week
 from keira.trends.models import TrendIdea, TrendReport
+from keira.trends.report import trend_week
 
 log = logging.getLogger(__name__)
 
 TOKEN_ALERT_WINDOW = timedelta(days=7)
 MISFIRE_GRACE_S = 3600
 JOB_NAMES = ("produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights", "trend_scan")
-NO_APIFY_TOKEN = "⚠️ APIFY_TOKEN yok, trend taraması yapılamadı."
-ANALYSIS_REFUSED = "⚠️ Trend incelemesi yapılmadı: bütçe limiti."
 # Story insights vanish when the story expires (24h), so they are saved hourly while it is live.
 STORY_METRICS = ("reach", "views", "replies", "shares", "total_interactions", "follows", "profile_visits", "navigation")
 
@@ -70,17 +68,14 @@ def user_day(now_utc: datetime) -> date:
     return approval.user_day(now_utc)
 
 
-def _ready_items(data_dir: Path, d: date) -> dict[str, dict]:
-    return {i: e for i, e in store.item_status(data_dir, d).items() if e.get("status") == "ready"}
+_ready_items = approval.ready_stories  # WhatsApp covers stories only: posts are handled in the Claude Code chat
 
 
 def _count_line(data_dir: Path, d: date) -> str:
     plan = store.load_plan(data_dir, d)
     ready = _ready_items(data_dir, d)
-    items = [i for i in plan.items if i.id in ready] if plan else []
-    stories = sum(1 for i in items if i.kind == "story")
-    posts = 1 if any(i.kind == "feed" for i in items) else 0
-    return f"{stories} story" + (f", {posts} post" if posts else "")
+    stories = sum(1 for i in plan.items if i.id in ready) if plan else 0
+    return f"{stories} story"
 
 
 _approval_buttons = approval.approval_buttons
@@ -192,27 +187,20 @@ def collect_story_insights(settings: Settings, ig, now_utc: datetime) -> None:
             store.update_item(settings.data_dir, d, item_id, insights=values, insights_at=now_utc.isoformat())
 
 
-def trend_scan(settings: Settings, wa, scan: Callable[[str, datetime, bool], TrendReport] | None,
-               now_utc: datetime, *, force: bool = False) -> None:
-    """Scan this week's trends (idempotent: a no-op after a good scan unless forced), then announce if pending."""
+def trend_scan(scan: Callable[[str, datetime, bool], TrendReport] | None, now_utc: datetime, *,
+               force: bool = False) -> None:
+    """Scan this week's trends (idempotent: a no-op after a good scan unless forced).
+
+    Silent on WhatsApp: Claude reads the report through the admin/report endpoints and tells the user in chat.
+    """
     week = trend_week(now_utc)
     if scan is None:
-        marker = Path(settings.data_dir) / "trends" / week / "no_apify_token_alerted"
-        if not marker.exists():
-            try:
-                wa.send_text(NO_APIFY_TOKEN)
-            except Exception:  # noqa: BLE001 - no marker, so the next trigger retries the alert
-                log.exception("missing-APIFY_TOKEN alert failed")
-                return
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.touch()
+        log.warning("trend scan for %s skipped: APIFY_TOKEN is not set", week)
         return
     try:
-        report = scan(week, now_utc, force)
+        scan(week, now_utc, force)
     except Exception:  # noqa: BLE001 - never crash the scheduler
         log.exception("trend scan failed for %s", week)
-        return
-    _safe("trend announcement", lambda: after_scan(settings, wa, report))
 
 
 _DAY_LOCKS: dict[date, threading.Lock] = {}
@@ -237,7 +225,9 @@ def _after_regen(settings: Settings, wa, d: date) -> None:
     _safe("regen review", lambda: approval.review(data_dir, d, wa, settings.public_base_url, undecided_only=True))
     plan = store.load_plan(data_dir, d)
     statuses = store.item_status(data_dir, d)
-    missing = [i.id for i in plan.items if statuses.get(i.id, {}).get("status") != "ready"] if plan else []
+    missing = [
+        i.id for i in plan.items if approval.is_story(i.id) and statuses.get(i.id, {}).get("status") != "ready"
+    ] if plan else []
     if missing:
         _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi tamamlandı ama hazır olmayan öğeler var: {', '.join(missing)}")
 
@@ -328,29 +318,34 @@ def make_scan(settings: Settings) -> Callable[[str, datetime, bool], TrendReport
     return run
 
 
+def trend_analysis_allowed(settings: Settings, report: TrendReport, idea: TrendIdea, now_utc: datetime, guard) -> bool:
+    """Whether re-analysing one idea fits the weekly trend limit and the daily/monthly budget (no paid call)."""
+    from keira.config import TREND_WEEKLY_LIMIT_USD
+    from keira.trends.scan import _week_spend, idea_reserve_usd
+
+    reserve = idea_reserve_usd(idea)
+    return _week_spend(Path(settings.data_dir), report) + reserve <= TREND_WEEKLY_LIMIT_USD and guard.can_spend(
+        now_utc.astimezone(LA).date(), reserve, "trends"
+    )
+
+
 def analyze_trend_idea(
-    settings: Settings, wa, report: TrendReport, idea: TrendIdea, now_utc: datetime, *, apify, claude, fal, guard
+    settings: Settings, report: TrendReport, idea: TrendIdea, now_utc: datetime, *, apify, claude, fal, guard
 ) -> bool:
     """Re-analyse one idea in place within the weekly trend limit and the daily/monthly budget.
 
-    On refusal nothing is paid for, the user is told, and False is returned (the caller saves nothing).
+    On refusal nothing is paid for and False is returned (the caller saves nothing).
     """
-    from keira.config import TREND_WEEKLY_LIMIT_USD
-    from keira.trends.scan import _week_spend, analyze_one, idea_reserve_usd
+    from keira.trends.scan import analyze_one
 
-    data_dir = Path(settings.data_dir)
-    reserve = idea_reserve_usd(idea)
-    if _week_spend(data_dir, report) + reserve > TREND_WEEKLY_LIMIT_USD or not guard.can_spend(
-        now_utc.astimezone(LA).date(), reserve, "trends"
-    ):
+    if not trend_analysis_allowed(settings, report, idea, now_utc, guard):
         log.warning("trend analysis of %s/%s refused: budget limit", report.week, idea.id)
-        _alert(wa, ANALYSIS_REFUSED)
         return False
-    analyze_one(report, idea, data_dir=data_dir, apify=apify, claude=claude, fal=fal)
+    analyze_one(report, idea, data_dir=Path(settings.data_dir), apify=apify, claude=claude, fal=fal)
     return True
 
 
-def make_analyze(settings: Settings, wa) -> Callable[[TrendReport, TrendIdea], bool]:
+def make_analyze(settings: Settings) -> Callable[[TrendReport, TrendIdea], bool]:
     """Re-analyse one idea of a report in place with the real (paid) gateways; False when refused."""
 
     def run(report: TrendReport, idea: TrendIdea) -> bool:
@@ -361,7 +356,6 @@ def make_analyze(settings: Settings, wa) -> Callable[[TrendReport, TrendIdea], b
 
         return analyze_trend_idea(
             settings,
-            wa,
             report,
             idea,
             datetime.now(timezone.utc),
@@ -406,12 +400,7 @@ def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> No
     if name == "produce":
         produce(settings, now_utc, run_day=deps.run_day, wa=deps.wa)
     elif name == "morning":
-        try:
-            morning(settings, deps.wa, now_utc)
-        finally:  # also when the summary was already seen and morning sent nothing
-            if now_utc.astimezone(TR).weekday() == 6:
-                running = is_running("trend_scan")
-                _safe("trend announcement", lambda: announce_due(settings, deps.wa, now_utc, scan_running=running))
+        morning(settings, deps.wa, now_utc)
     elif name == "reminder":
         reminder(settings, deps.wa, now_utc)
     elif name == "publish":
@@ -421,7 +410,7 @@ def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> No
     elif name == "story_insights":
         collect_story_insights(settings, deps.ig, now_utc)
     elif name == "trend_scan":
-        trend_scan(settings, deps.wa, deps.scan, now_utc)
+        trend_scan(deps.scan, now_utc)
     else:
         raise KeyError(name)
 
