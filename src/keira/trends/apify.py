@@ -70,12 +70,10 @@ class ApifyGateway:
             self._request("POST", f"{APIFY_BASE}/actor-runs/{run_id}/abort")
         except ApifyError:
             pass
-        usd = max_usd
         try:
-            run = self._request("GET", f"{APIFY_BASE}/actor-runs/{run_id}").json()["data"]
-            usd = _usage(run)
-        except (ApifyError, KeyError, ValueError, TypeError, AttributeError):
-            pass
+            usd = _usage(_data(self._request("GET", f"{APIFY_BASE}/actor-runs/{run_id}")), max_usd)
+        except ApifyError:
+            usd = max_usd
         self._log_usage(usd, label)
 
     def run_actor(self, actor: str, run_input: dict, *, max_usd: float, label: str) -> list[dict]:
@@ -86,37 +84,32 @@ class ApifyGateway:
             params={"waitForFinish": 300, "maxTotalChargeUsd": max_usd},
             json=run_input,
         )
-        try:
-            run = resp.json()["data"]
-            run_id = str(run["id"])
-        except (KeyError, ValueError, TypeError) as e:
-            raise ApifyError(f"malformed apify run response: {type(e).__name__}") from None
+        run = _data(resp)
+        if "id" not in run:
+            raise ApifyError("malformed apify run response: no run id")
+        run_id = str(run["id"])
         deadline = time.monotonic() + MAX_WAIT_S
         while run.get("status") not in TERMINAL:
             if time.monotonic() > deadline:
                 self._abandon(run_id, max_usd, label)
                 raise ApifyError(f"run {run_id} did not finish within 20 minutes")
             try:
-                run = self._request(
-                    "GET",
-                    f"{APIFY_BASE}/actor-runs/{run_id}",
-                    params={"waitForFinish": POLL_WAIT_S},
-                ).json()["data"]
-                run.get("status")
-            except (ApifyError, KeyError, ValueError, TypeError, AttributeError) as e:
+                run = _data(
+                    self._request(
+                        "GET",
+                        f"{APIFY_BASE}/actor-runs/{run_id}",
+                        params={"waitForFinish": POLL_WAIT_S},
+                    )
+                )
+            except ApifyError as e:
                 self._abandon(run_id, max_usd, label)
                 raise ApifyError(f"polling run {run_id} failed: {e}") from None
-        try:
-            usd = _usage(run)
-        except (ValueError, TypeError):
-            usd = max_usd
-        self._log_usage(usd, label)
+        self._log_usage(_usage(run, max_usd), label)
         if run.get("status") != "SUCCEEDED":
             raise ApifyError(f"run {run_id} ended with status {run.get('status')}")
-        try:
-            dataset_id = run["defaultDatasetId"]
-        except KeyError:
-            raise ApifyError(f"run {run_id} has no defaultDatasetId") from None
+        if "defaultDatasetId" not in run:
+            raise ApifyError(f"run {run_id} has no defaultDatasetId")
+        dataset_id = run["defaultDatasetId"]
         try:
             items = self._request(
                 "GET",
@@ -130,5 +123,20 @@ class ApifyGateway:
         return items
 
 
-def _usage(run: dict) -> float:
-    return float(run.get("usageTotalUsd") or 0.0)
+def _data(resp: httpx.Response) -> dict:
+    """The run object of an Apify run response; anything else is an ApifyError."""
+    try:
+        run = resp.json()["data"]
+    except (KeyError, ValueError, TypeError) as e:
+        raise ApifyError(f"malformed apify run response: {type(e).__name__}") from None
+    if not isinstance(run, dict):
+        raise ApifyError("malformed apify run response: data is not an object")
+    return run
+
+
+def _usage(run: dict, fallback: float) -> float:
+    """The run's reported cost; the conservative fallback (max_usd) when it can't be read."""
+    try:
+        return float(run["usageTotalUsd"])
+    except (KeyError, ValueError, TypeError):
+        return fallback

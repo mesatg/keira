@@ -246,3 +246,13 @@ def test_run_actor_malformed_items_is_apify_error(tmp_path):
     with pytest.raises(ApifyError):
         gw.run_actor(ACTOR, {}, max_usd=1.0, label="l")
     assert _last_row(tmp_path)["usd"] == 0.2
+
+
+def test_run_actor_unreadable_usage_logs_max_usd(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"data": {"id": "r1", "status": "FAILED", "usageTotalUsd": None}})
+
+    gw = _gateway(tmp_path, handler)
+    with pytest.raises(ApifyError):
+        gw.run_actor(ACTOR, {}, max_usd=1.25, label="l")
+    assert _last_row(tmp_path)["usd"] == 1.25
