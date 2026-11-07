@@ -343,14 +343,17 @@ def test_report_page_requires_token(tmp_path):
     assert ok.status_code == 200 and "Trend raporu 2026-11-08" in ok.text
 
 
-def test_index_lists_only_matching_weeks(tmp_path):
+def test_index_with_any_valid_token_lists_every_week(tmp_path):
     save_report(tmp_path, _report())
     save_report(tmp_path, _report(week="2026-11-01", token="other"))
     client = _client(tmp_path)
     assert client.get("/trends").status_code == 404
     assert client.get("/trends?t=nope").status_code == 404
-    page = client.get("/trends?t=tok")
-    assert page.status_code == 200 and WEEK in page.text and "2026-11-01" not in page.text
+    for t in ("tok", "other"):
+        page = client.get(f"/trends?t={t}")
+        assert page.status_code == 200
+        assert f"/trends/{WEEK}?t=tok" in page.text
+        assert "/trends/2026-11-01?t=other" in page.text
 
 
 def test_frame_route_rejects_traversal(tmp_path):

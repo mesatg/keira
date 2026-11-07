@@ -226,11 +226,12 @@ def create_app(
 
     @app.get("/trends", response_class=HTMLResponse)
     def trends_index(t: str = "") -> str:
-        reports = [load_report(settings.data_dir, w) for w in list_weeks(settings.data_dir)]
-        matching = [r for r in reports if _token_ok(r, t)]
-        if not matching:
+        loaded = [load_report(settings.data_dir, w) for w in list_weeks(settings.data_dir)]
+        reports = [r for r in loaded if r is not None]
+        # Any valid week token opens the archive of every week, each with its own link (R23).
+        if not any(_token_ok(r, t) for r in reports):
             raise HTTPException(status_code=404)
-        return render_index(matching)
+        return render_index(reports)
 
     @app.get("/trends/{week}", response_class=HTMLResponse)
     def trends_report(week: str, t: str = "") -> str:
