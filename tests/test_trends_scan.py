@@ -639,3 +639,14 @@ def test_stale_running_report_after_two_attempts_stops(tmp_path):
     assert apify.calls == []
     assert report.status == "failed" and report.attempts == 2
     assert load_report(tmp_path, WEEK).status == "failed"
+
+
+def test_trend_weekly_limit_value():
+    # The user allows a full scan at today's prices (about 16 $) as long as the 100 $ monthly limit holds.
+    # conftest pins the limit to 5 $ for the rule tests, so read the real value from the source.
+    import re
+
+    from keira.config import ROOT
+
+    text = (ROOT / "src" / "keira" / "config.py").read_text(encoding="utf-8")
+    assert re.search(r"^TREND_WEEKLY_LIMIT_USD = 20\.0$", text, re.M)

@@ -64,7 +64,7 @@ TREND_IG_HASHTAGS = [
     "streetstyle",
 ]
 TREND_ANALYZE_TOP = 18
-TREND_WEEKLY_LIMIT_USD = 5.0
+TREND_WEEKLY_LIMIT_USD = 20.0
 
 APIFY_BASE = "https://api.apify.com/v2"
 APIFY_ACTORS = {

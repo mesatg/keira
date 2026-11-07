@@ -18,7 +18,7 @@ Reels, günlük story ve post hattından bağımsız ayrı bir hat. Kei, TikTok 
 - Her hafta zamanında bir rapor çıkıyor.
 - Rapordaki sayılar gerçek ve kaynakları linkli.
 - En iyi trendlerin analizi, üretim aşamasına doğrudan girdi olacak kadar somut.
-- Tarama başına maliyet 5 $'ın altında.
+- Tarama başına maliyet haftalık 20 $ limitinin altında ve aylık 100 $ sınırı hiç aşılmıyor.
 
 ## 2. İş akışı ve karar kuralları
 
@@ -128,9 +128,9 @@ Ek kurallar:
 ## 8. Bütçe
 
 - Ledger'a yeni kalemler eklenir: `kind: "trends"` (Apify), `"trends_analysis"` (Claude), `"trends_transcribe"` (fal).
-- **Haftalık tarama limiti 5 $.** Tarama başlamadan, ayarlı actor limitleri (`maxItems`) ve sabit birim fiyatlarla bir maliyet tahmini hesaplanır. Tahmin limiti aşarsa tarama başlamaz ve Şükrü kullanıcıya haber verir.
+- **Haftalık tarama limiti 20 $** (2026-11-07 kullanıcı kararı: aylık 100 $ aşılmadığı sürece maliyet düşürülmez; bugünkü fiyatlarla tam tarama ≈ 16 $, 21 Kasım'dan sonra ≈ 5–6 $). Tarama başlamadan, ayarlı actor limitleri (`maxItems`) ve sabit birim fiyatlarla bir maliyet tahmini hesaplanır. Tahmin limiti aşarsa tarama başlamaz ve Şükrü kullanıcıya haber verir.
 - Tarama sırasında gerçek harcama izlenir. Limite yaklaşılırsa derin inceleme kalan trendlerde durdurulur ve rapor kısmi olarak çıkar.
-- `BudgetGuard` günlük 5 $ ve aylık 100 $ kurallarına aynen uyar. `trends*` kalemleri `HARD_STOP_KINDS`'a eklenir, yani aylık 100 $ limitinde durur.
+- `trends*` kalemleri üretimin günlük 5 $ limitine sayılmaz ve ona takılmaz (story üretimini aç bırakmamak için). Aylık 100 $ limitine sayılır: `HARD_STOP_KINDS`'a eklenir, yani ay içindeki toplam harcama (üretim dahil) 100 $'a dayanınca trend harcaması durur.
 - Apify'ın gerçek maliyeti, actor çalışmasının döndürdüğü kullanım verisinden (`usageTotalUsd`) ledger'a yazılır.
 
 ## 9. Hatalar
@@ -162,7 +162,7 @@ Testlerde hiçbir gerçek veya ücretli API çağrılmaz. `FakeApify`, `FakeClau
 - `scan`: bütçe tahmini limiti aşınca taramanın başlamaması, kısmi hata, aynı haftanın tekrar çalışmaması.
 - `report` ve app: HTML'de tüm trendlerin listelenmesi, token kontrolü, duyurunun pazar 10:00 TR'de onay mesajlarının ardından tek sefer gönderilmesi (özet daha önce görüldüyse tek başına), pencere dışında reddedilen duyurunun kullanıcı yazınca gönderilmesi, rapor hazır değilken "hâlâ hazırlanıyor" mesajı.
 
-İlk gerçek tarama, uygulama bittikten sonra kullanıcının onayıyla elle tetiklenir. Tahmini maliyeti 5 $'ın altındadır.
+İlk gerçek tarama, uygulama bittikten sonra kullanıcının onayıyla elle tetiklenir. Tahmini maliyeti haftalık limitin altındadır ve kullanıcıya önceden söylenir.
 
 ## 12. Kapsam dışı
 
