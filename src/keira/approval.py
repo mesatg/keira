@@ -83,7 +83,8 @@ def apply_decision(
 ) -> tuple[list[str], list[str]]:
     """Returns (applied ids, ids refused because published or in an uncertain publish). item_id=None = every ready story.
 
-    Only stories are decided here: a post id is neither applied nor refused. A published item is never touched. Nothing overrides a pending regenerate, and
+    Only stories are decided here: a post id is neither applied nor refused (posts are approved in chat).
+    A published item is never touched. Nothing overrides a pending regenerate, and
     approve-all never overrides an explicit reject.
     """
     data_dir = Path(data_dir)
