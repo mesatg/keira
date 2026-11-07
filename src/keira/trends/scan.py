@@ -266,7 +266,7 @@ def _refusal(now_utc: datetime, guard) -> str | None:
     if estimate > TREND_WEEKLY_LIMIT_USD:
         return f"tahmini maliyet {estimate:.2f} $ haftalık {TREND_WEEKLY_LIMIT_USD:g} $ limitini aşıyor"
     if not guard.can_spend(now_utc.astimezone(LA).date(), estimate, "trends"):
-        return "günlük/aylık bütçe limiti"
+        return "aylık bütçe limiti"
     return None
 
 

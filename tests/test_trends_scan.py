@@ -238,15 +238,24 @@ def test_cheap_estimate_lets_scan_start(tmp_path):
     assert apify.calls and report.status == "done"
 
 
-def test_daily_cap_refusal_is_failed_not_crash(tmp_path):
+def test_production_daily_spend_does_not_block_scan(tmp_path):
     now = _now()
     _ledger(tmp_path, [{"ts": now.isoformat(), "service": "fal", "kind": "video", "usd": 4.9}])
     apify = _apify(tmp_path)
     report, _ = _run(tmp_path, apify, now=now)
 
+    assert apify.calls and report.status == "done"
+
+
+def test_monthly_limit_refusal_is_failed_not_crash(tmp_path):
+    now = _now()
+    _ledger(tmp_path, [{"ts": now.isoformat(), "service": "fal", "kind": "video", "usd": 99.9}])
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify, now=now)
+
     assert apify.calls == []
     assert report.status == "failed"
-    assert report.failure == "günlük/aylık bütçe limiti"
+    assert report.failure == "aylık bütçe limiti"
 
 
 def test_done_report_is_not_rescanned(tmp_path):
@@ -483,15 +492,15 @@ def test_forced_rerun_refused_keeps_good_report(tmp_path, monkeypatch):
     assert load_report(tmp_path, WEEK) == second
 
 
-def test_forced_rerun_daily_cap_keeps_good_report(tmp_path):
+def test_forced_rerun_monthly_limit_keeps_good_report(tmp_path):
     first, _ = _run(tmp_path, _apify(tmp_path))
-    _ledger(tmp_path, [{"ts": _now().isoformat(), "service": "fal", "kind": "video", "usd": 4.9}])
+    _ledger(tmp_path, [{"ts": _now().isoformat(), "service": "fal", "kind": "video", "usd": 99.9}])
     apify = _apify(tmp_path)
     second, _ = _run(tmp_path, apify, force=True)
 
     assert apify.calls == []
     assert second.ideas == first.ideas
-    assert second.notes == ["yeniden tarama yapılmadı: günlük/aylık bütçe limiti"]
+    assert second.notes == ["yeniden tarama yapılmadı: aylık bütçe limiti"]
 
 
 def test_forced_rerun_crash_restores_good_report(tmp_path, monkeypatch):
