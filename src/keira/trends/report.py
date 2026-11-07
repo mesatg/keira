@@ -1,10 +1,12 @@
 """Weekly trend report: storage under data/trends/<week>/ and the HTML page."""
 import re
 import secrets
+from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
+from keira.schedule import TR
 from keira.store import _atomic_write
 from keira.trends.models import TrendIdea, TrendReport
 
@@ -31,6 +33,12 @@ table{border-collapse:collapse;width:100%;font-size:.85rem;background:#fff}
 td,th{border:1px solid #ddd;padding:4px 6px;text-align:left;vertical-align:top}
 a{color:#0b57d0;word-break:break-all}
 """
+
+
+def trend_week(now_utc: datetime) -> str:
+    """The week's name: the TR date of the Sunday on or before now (on Sunday, today's TR date)."""
+    d = now_utc.astimezone(TR).date()
+    return (d - timedelta(days=(d.weekday() + 1) % 7)).isoformat()
 
 
 def trends_dir(data_dir: Path, week: str) -> Path:
@@ -70,18 +78,6 @@ def frame_path(data_dir: Path, week: str, idea_id: str, name: str) -> Path | Non
         return None
     path = trends_dir(data_dir, week) / "frames" / idea_id / name
     return path if path.is_file() else None
-
-
-def announcement_text(report: TrendReport, base_url: str) -> str:
-    k = sum(1 for i in report.ideas if i.analysis is not None)
-    top = ", ".join(i.title for i in report.ideas[:3])
-    text = (
-        f"📊 Haftanın trend raporu hazır: {len(report.ideas)} trend, {k}'i detaylı incelendi. "
-        f"İlk 3: {top}. Link: {base_url}/trends/{quote(report.week, safe='')}?t={quote(report.token, safe='')}"
-    )
-    if report.notes:
-        text += "\nNot: " + "; ".join(report.notes)
-    return text
 
 
 def _flags(countries: list[str]) -> str:

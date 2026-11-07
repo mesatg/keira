@@ -12,15 +12,11 @@ from fastapi.testclient import TestClient
 from keira import jobs, store
 from keira.app import create_app
 from keira.config import Settings
-from keira.trends import announce, scan
 from keira.trends.models import TrendIdea, TrendReport
-from keira.trends.report import load_report, save_report, trends_dir
-from keira.whatsapp import WhatsAppError
+from keira.trends.report import load_report, save_report, trend_week, trends_dir
 
 WEEK = "2026-11-08"  # a Sunday
 SUNDAY_10_TR = datetime(2026, 11, 8, 7, 0, tzinfo=timezone.utc)
-WAIT = "📊 Trend raporu hâlâ hazırlanıyor, bitince linki atacağım."
-NO_TOKEN = "⚠️ APIFY_TOKEN yok, trend taraması yapılamadı."
 OWNER = "905551112233"
 SECRET = "app-secret"
 
@@ -64,152 +60,51 @@ def _sunday_day(tmp_path):
     return d
 
 
-# --- announcement ---------------------------------------------------------------------------
+# --- the trend scan stays silent on WhatsApp ------------------------------------------------
 
 
 def test_trend_week_is_the_tr_sunday():
-    assert announce.trend_week(utc(2026, 11, 8, 1)) == WEEK  # Sunday 04:00 TR
-    assert announce.trend_week(utc(2026, 11, 7, 21, 30)) == WEEK  # Sunday 00:30 TR, Saturday in UTC
-    assert announce.trend_week(utc(2026, 11, 11, 12)) == WEEK  # Wednesday: this week's Sunday
-    assert announce.trend_week(utc(2026, 11, 7, 20)) == "2026-11-01"  # Saturday 23:00 TR
+    assert trend_week(utc(2026, 11, 8, 1)) == WEEK  # Sunday 04:00 TR
+    assert trend_week(utc(2026, 11, 7, 21, 30)) == WEEK  # Sunday 00:30 TR, Saturday in UTC
+    assert trend_week(utc(2026, 11, 11, 12)) == WEEK  # Wednesday: this week's Sunday
+    assert trend_week(utc(2026, 11, 7, 20)) == "2026-11-01"  # Saturday 23:00 TR
 
 
-def test_sunday_morning_sends_summary_then_trend_link(tmp_path):
+def test_sunday_morning_sends_no_trend_message(tmp_path):
     _sunday_day(tmp_path)
     save_report(tmp_path, _report())
     wa = FakeWhatsApp()
-    jobs.run_job("morning", settings_for(tmp_path), _deps(wa), SUNDAY_10_TR)
-    assert [m for m, _ in wa.sent] == ["send_template", "send_text", "send_buttons", "send_text"]
-    assert wa.sent[1][1] == ("OZET",)
-    last = wa.sent[3][1][0]
-    assert last.startswith("📊 Haftanın trend raporu hazır: 4 trend")
-    assert "https://k.example/trends/2026-11-08?t=tok" in last
-    assert load_report(tmp_path, WEEK).announced_at == SUNDAY_10_TR
+    jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), SUNDAY_10_TR)
+    assert [m for m, _ in wa.sent] == ["send_template", "send_text", "send_buttons"]
+    assert not any("rend" in t for t in _texts(wa))
 
 
-def test_announce_even_when_summary_already_seen(tmp_path):
-    d = _sunday_day(tmp_path)
-    (store.day_dir(tmp_path, d) / "summary_seen").touch()
-    save_report(tmp_path, _report())
+def test_sunday_morning_without_report_sends_nothing_about_trends(tmp_path):
     wa = FakeWhatsApp()
-    jobs.run_job("morning", settings_for(tmp_path), _deps(wa), SUNDAY_10_TR)
-    assert len(wa.sent) == 1 and _texts(wa)[0].startswith("📊 Haftanın trend raporu hazır")
+    jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), SUNDAY_10_TR)
+    assert not any("rend" in t for t in _texts(wa))
+    assert load_report(tmp_path, WEEK) is None
 
 
-def test_weekday_morning_sends_no_trend_message(tmp_path):
-    save_report(tmp_path, _report())
+def test_finished_scan_sends_nothing(tmp_path):
     wa = FakeWhatsApp()
-    jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), utc(2026, 11, 11, 7))
-    assert not any("Trend" in t for t in _texts(wa))
-    assert load_report(tmp_path, WEEK).announced_at is None
-
-
-def test_not_ready_sends_wait_message_then_link_after_scan(tmp_path):
-    s = settings_for(tmp_path, apify_token="x")
-    wa = FakeWhatsApp()
-    announce.announce_due(s, wa, SUNDAY_10_TR, scan_running=True)
-    assert _texts(wa) == [WAIT]
-    stub = load_report(tmp_path, WEEK)
-    assert stub.status == "running" and stub.announce_pending and stub.attempts == 0
-    assert stub.week_started_at is None and stub.token
 
     def fake_scan(week, now, force):
-        report = _report(token=stub.token, announce_pending=load_report(tmp_path, week).announce_pending)
+        report = _report()
         save_report(tmp_path, report)
         return report
 
-    jobs.run_job("trend_scan", s, _deps(wa, fake_scan), utc(2026, 11, 8, 8))
-    assert _texts(wa)[-1].startswith("📊 Haftanın trend raporu hazır")
-    final = load_report(tmp_path, WEEK)
-    assert final.announced_at is not None and not final.announce_pending
+    jobs.run_job("trend_scan", settings_for(tmp_path, apify_token="x"), _deps(wa, fake_scan), utc(2026, 11, 8, 8))
+    assert wa.sent == []
 
 
-def test_running_report_with_scan_lock_gets_wait_message_once(tmp_path):
-    save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 6), finished_at=None))
-    s = settings_for(tmp_path, apify_token="x")
+def test_failed_scan_sends_nothing(tmp_path):
     wa = FakeWhatsApp()
-    announce.announce_due(s, wa, SUNDAY_10_TR, scan_running=True)
-    announce.announce_due(s, wa, SUNDAY_10_TR, scan_running=True)  # already pending: no second wait text
-    assert _texts(wa) == [WAIT]
-    assert load_report(tmp_path, WEEK).announce_pending
-
-
-def test_fresh_running_report_without_scan_lock_is_a_dead_scan(tmp_path):
-    save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 6, 30), finished_at=None))
-    wa = FakeWhatsApp()
-    announce.announce_due(settings_for(tmp_path, apify_token="x"), wa, SUNDAY_10_TR)  # 30 min old, lock free
-    assert _texts(wa) == [scan.SCAN_FAILED_NOTE.format(reason="tarama tamamlanamadı")]
-    assert load_report(tmp_path, WEEK).status == "failed"
-
-
-def test_finished_report_is_announced_even_while_lock_is_held(tmp_path):
-    save_report(tmp_path, _report("partial"))
-    wa = FakeWhatsApp()
-    announce.announce_due(settings_for(tmp_path), wa, SUNDAY_10_TR, scan_running=True)
-    assert _texts(wa)[0].startswith("📊 Haftanın trend raporu hazır")
-    assert load_report(tmp_path, WEEK).announced_at == SUNDAY_10_TR
-
-
-def test_stale_running_report_sends_failure_note(tmp_path):
-    save_report(tmp_path, _report("running", started_at=utc(2026, 11, 8, 4, 59), finished_at=None))
-    wa = FakeWhatsApp()
-    announce.announce_due(settings_for(tmp_path, apify_token="x"), wa, SUNDAY_10_TR)
-    assert _texts(wa) == [scan.SCAN_FAILED_NOTE.format(reason="tarama tamamlanamadı")]
-    stored = load_report(tmp_path, WEEK)
-    assert stored.status == "failed" and stored.announced_at == SUNDAY_10_TR and not stored.announce_pending
-
-
-def test_no_report_and_no_scan_running_sends_failure_note(tmp_path):
-    wa = FakeWhatsApp()
-    jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), SUNDAY_10_TR)
-    assert _texts(wa)[-1] == scan.SCAN_FAILED_NOTE.format(reason="tarama tamamlanamadı")
-    stored = load_report(tmp_path, WEEK)
-    assert stored.status == "failed" and stored.announced_at is not None
-
-
-def test_morning_with_scan_in_progress_sends_wait_text(tmp_path):
-    wa = FakeWhatsApp()
-    lock = jobs._LOCKS["trend_scan"]
-    lock.acquire()
-    try:
-        jobs.run_job("morning", settings_for(tmp_path, apify_token="x"), _deps(wa), SUNDAY_10_TR)
-    finally:
-        lock.release()
-    assert _texts(wa)[-1] == WAIT
-    assert load_report(tmp_path, WEEK).announce_pending
-
-
-def test_announcement_does_not_overwrite_a_newer_report(tmp_path):
-    save_report(tmp_path, _report())
-
-    class SavingWhatsApp(FakeWhatsApp):
-        def send_text(self, text):
-            super().send_text(text)
-            newer = load_report(tmp_path, WEEK)
-            newer.notes.append("saved meanwhile")
-            save_report(tmp_path, newer)
-
-    announce.announce_due(settings_for(tmp_path), SavingWhatsApp(), SUNDAY_10_TR)
-    stored = load_report(tmp_path, WEEK)
-    assert stored.notes == ["saved meanwhile"] and stored.announced_at == SUNDAY_10_TR
-
-
-def test_failed_scan_sends_failure_note(tmp_path):
-    save_report(tmp_path, _report("failed", failure="Apify verisi alınamadı"))
-    wa = FakeWhatsApp()
-    announce.announce_due(settings_for(tmp_path), wa, SUNDAY_10_TR)
-    assert _texts(wa) == [scan.SCAN_FAILED_NOTE.format(reason="Apify verisi alınamadı")]
-
-
-def test_announced_only_once(tmp_path):
-    save_report(tmp_path, _report())
-    s = settings_for(tmp_path)
-    wa = FakeWhatsApp()
-    announce.announce_due(s, wa, SUNDAY_10_TR)
-    announce.announce_due(s, wa, SUNDAY_10_TR)
-    announce.flush_pending(s, wa)
-    announce.after_scan(s, wa, load_report(tmp_path, WEEK))
-    assert len(wa.sent) == 1
+    jobs.run_job(
+        "trend_scan", settings_for(tmp_path, apify_token="x"), _deps(wa, lambda w, n, f: _report("failed")),
+        utc(2026, 11, 8, 1),
+    )
+    assert wa.sent == []
 
 
 def _signed_post(client, sender=OWNER, text="merhaba"):
@@ -220,40 +115,19 @@ def _signed_post(client, sender=OWNER, text="merhaba"):
     return client.post("/webhook", content=raw, headers={"X-Hub-Signature-256": sig})
 
 
-def test_whatsapp_failure_keeps_pending_and_webhook_flushes(tmp_path):
+def test_owner_message_sends_no_trend_link(tmp_path):
     save_report(tmp_path, _report())
     s = settings_for(tmp_path, wa_to=OWNER, meta_app_secret=SECRET)
-    announce.announce_due(s, FakeWhatsApp(fail_on={"send_text": WhatsAppError("down")}), SUNDAY_10_TR)
-    stored = load_report(tmp_path, WEEK)
-    assert stored.announce_pending and stored.announced_at is None
-
     wa = FakeWhatsApp()
     client = TestClient(create_app(s, wa=wa, run_regen=lambda d: None))
-    assert _signed_post(client, sender="000").status_code == 200  # a stranger does not trigger it
-    assert not any(t.startswith("📊") for t in _texts(wa))
-    assert _signed_post(client).status_code == 200
-    assert _texts(wa)[-1].startswith("📊 Haftanın trend raporu hazır")
-    stored = load_report(tmp_path, WEEK)
-    assert not stored.announce_pending and stored.announced_at is not None
-
-
-def test_webhook_flush_failure_never_breaks_webhook(tmp_path, monkeypatch):
-    s = settings_for(tmp_path, wa_to=OWNER, meta_app_secret=SECRET)
-
-    def boom(*a, **k):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(announce, "flush_pending", boom)
-    client = TestClient(create_app(s, wa=FakeWhatsApp(), run_regen=lambda d: None))
     assert _signed_post(client).json() == {"ok": True}
+    assert not any(t.startswith("📊") for t in _texts(wa))
 
 
-def test_pending_failed_report_flushes_failure_note(tmp_path):
-    save_report(tmp_path, _report("failed", failure="x", announce_pending=True))
-    wa = FakeWhatsApp()
-    announce.flush_pending(settings_for(tmp_path), wa)
-    assert _texts(wa) == [scan.SCAN_FAILED_NOTE.format(reason="x")]
-    assert not load_report(tmp_path, WEEK).announce_pending
+def test_announce_module_is_gone():
+    import importlib.util
+
+    assert importlib.util.find_spec("keira.trends.announce") is None
 
 
 # --- scheduling -----------------------------------------------------------------------------
@@ -283,57 +157,16 @@ def test_trend_scan_job_calls_scan_for_the_week(tmp_path):
     assert calls == [(WEEK, utc(2026, 11, 8, 1), False)]
 
 
-def test_missing_apify_token_alerts_once(tmp_path):
-    s = settings_for(tmp_path)
+def test_missing_apify_token_sends_nothing(tmp_path):
     wa = FakeWhatsApp()
-    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 8, 1))
-    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 8, 4))
-    assert _texts(wa) == [NO_TOKEN]
-    announce.announce_due(s, wa, SUNDAY_10_TR)  # no token, no report: nothing to wait for
-    assert _texts(wa) == [NO_TOKEN]
-    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 15, 1))  # next week alerts again
-    assert _texts(wa) == [NO_TOKEN, NO_TOKEN]
-
-
-def test_missing_apify_token_alert_retried_when_send_fails(tmp_path):
-    s = settings_for(tmp_path)
-    wa = FakeWhatsApp(fail_on={"send_text": WhatsAppError("down")})
-    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 8, 1))
-    assert not (trends_dir(tmp_path, WEEK) / "no_apify_token_alerted").exists()
-    wa.fail_on.clear()
-    jobs.run_job("trend_scan", s, _deps(wa), utc(2026, 11, 8, 4))
-    assert _texts(wa) == [NO_TOKEN, NO_TOKEN]  # the failed send, then the retry
-    assert (trends_dir(tmp_path, WEEK) / "no_apify_token_alerted").exists()
-
-
-# --- scan_week and the announcement stub ----------------------------------------------------
+    jobs.run_job("trend_scan", settings_for(tmp_path), _deps(wa), utc(2026, 11, 8, 1))
+    assert wa.sent == []
+    assert not (tmp_path / "trends").exists()
 
 
 class _NoGuard:
     def can_spend(self, *a):
         return False
-
-
-def test_scan_week_treats_announcement_stub_as_fresh_and_keeps_pending(tmp_path):
-    s = settings_for(tmp_path, apify_token="x")
-    announce.announce_due(s, FakeWhatsApp(), SUNDAY_10_TR, scan_running=True)
-    stub = load_report(tmp_path, WEEK)
-    # minutes after the stub: a real scan still starts (here it is refused by the budget guard)
-    report = scan.scan_week(WEEK, utc(2026, 11, 8, 7, 5), data_dir=tmp_path, apify=None, claude=None, fal=None,
-                            guard=_NoGuard())
-    assert report.status == "failed" and report.attempts == 1
-    assert report.token == stub.token and report.announce_pending
-    assert report.week_started_at == utc(2026, 11, 8, 7, 5)
-
-
-def test_scan_save_keeps_pending_flag_set_meanwhile(tmp_path):
-    report = _report("running", finished_at=None)
-    save_report(tmp_path, report)
-    on_disk = load_report(tmp_path, WEEK)
-    on_disk.announce_pending = True  # announce_due ran while the scan held its own copy
-    save_report(tmp_path, on_disk)
-    scan._save(tmp_path, report)
-    assert load_report(tmp_path, WEEK).announce_pending and report.announce_pending
 
 
 # --- web routes -----------------------------------------------------------------------------
@@ -436,36 +269,34 @@ def test_admin_analyze_one_idea_saves_report(tmp_path):
     assert seen == ["idea-1", "idea-2"] and load_report(tmp_path, WEEK).ideas[2].analysis_note is None
 
 
-def test_admin_analysis_keeps_announcement_fields_set_meanwhile(tmp_path):
+def test_admin_analyze_refused_by_budget_answers_in_the_response(tmp_path):
     save_report(tmp_path, _report())
-
-    def analyze_while_announcing(report, idea):
-        announce.announce_due(settings_for(tmp_path), FakeWhatsApp(), SUNDAY_10_TR)  # runs during the analysis
-        idea.analysis_note = "inceleme yapılamadı"
-        return True
-
-    client = _client(tmp_path, analyze=analyze_while_announcing)
-    assert client.post(f"/admin/trends/{WEEK}/analyze/idea-1", headers={"Authorization": "Bearer adm"}).status_code == 200
-    stored = load_report(tmp_path, WEEK)
-    assert stored.ideas[1].analysis_note == "inceleme yapılamadı"
-    assert stored.announced_at == SUNDAY_10_TR and not stored.announce_pending
+    row = {"ts": utc(2026, 11, 8, 2).isoformat(), "service": "apify", "kind": "trends", "usd": 19.99, "label": "x"}
+    (tmp_path / "ledger.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    seen = []
+    s = settings_for(tmp_path, admin_token="adm")
+    wa = FakeWhatsApp()
+    client = TestClient(create_app(s, wa=wa, run_regen=lambda d: None, analyze=lambda r, i: seen.append(i.id)))
+    res = client.post(f"/admin/trends/{WEEK}/analyze/idea-1", headers={"Authorization": "Bearer adm"})
+    assert res.status_code == 200 and res.json() == {"ok": False, "reason": "budget"}
+    assert seen == [] and wa.sent == []
 
 
 def _analyze_with(tmp_path, guard):
     report = _report()
-    wa, apify, claude = FakeWhatsApp(), FakeApify({}), FakeClaude([])
+    apify, claude = FakeApify({}), FakeClaude([])
     done = jobs.analyze_trend_idea(
-        settings_for(tmp_path), wa, report, report.ideas[1], SUNDAY_10_TR,
+        settings_for(tmp_path), report, report.ideas[1], SUNDAY_10_TR,
         apify=apify, claude=claude, fal=FakeGateway([]), guard=guard,
     )
-    return done, wa, apify, claude, report
+    return done, apify, claude, report
 
 
 def test_admin_analysis_refused_by_budget_guard_makes_no_paid_call(tmp_path):
-    done, wa, apify, claude, report = _analyze_with(tmp_path, _NoGuard())
+    done, apify, claude, report = _analyze_with(tmp_path, _NoGuard())
     assert done is False and apify.calls == [] and claude.calls == []
-    assert _texts(wa) == ["⚠️ Trend incelemesi yapılmadı: bütçe limiti."]
     assert report.ideas[1].analysis_note is None and load_report(tmp_path, WEEK) is None
+    assert not jobs.trend_analysis_allowed(settings_for(tmp_path), report, report.ideas[1], SUNDAY_10_TR, _NoGuard())
 
 
 class _YesGuard:
@@ -476,6 +307,5 @@ class _YesGuard:
 def test_admin_analysis_refused_by_weekly_trend_limit(tmp_path):
     row = {"ts": utc(2026, 11, 8, 2).isoformat(), "service": "apify", "kind": "trends", "usd": 4.99, "label": "x"}
     (tmp_path / "ledger.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-    done, wa, apify, claude, _ = _analyze_with(tmp_path, _YesGuard())
+    done, apify, claude, _ = _analyze_with(tmp_path, _YesGuard())
     assert done is False and apify.calls == [] and claude.calls == []
-    assert _texts(wa) == ["⚠️ Trend incelemesi yapılmadı: bütçe limiti."]
