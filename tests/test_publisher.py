@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, time, timedelta, timezone
 
-from daydata import D, make_day
+from daydata import D, approve_posts, make_day
 from fakes import FakeInstagram, FakeWhatsApp
 
 from keira import approval, publisher, store
@@ -82,6 +82,7 @@ def test_unapproved_day_publishes_stories_only(tmp_path):
 def test_posts_need_the_publish_posts_flag(tmp_path):
     make_day(tmp_path, posts=3)
     approval.apply_decision(tmp_path, D, None, "approved")
+    approve_posts(tmp_path)
     ig = FakeInstagram()
     assert "post_1" not in tick(at(12, 30), tmp_path, ig, FakeWhatsApp(), publish_posts=False)
     assert "create_carousel" not in [c[0] for c in ig.calls]
@@ -90,6 +91,7 @@ def test_posts_need_the_publish_posts_flag(tmp_path):
 def test_carousel_from_three_posts_with_caption_of_post_1(tmp_path):
     make_day(tmp_path, posts=3, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
+    approve_posts(tmp_path)
     ig, wa = FakeInstagram(), FakeWhatsApp()
     assert tick(at(11, 59), tmp_path, ig, wa, publish_posts=True) == ["story_1"]
     assert tick(at(12, 0), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
@@ -106,7 +108,7 @@ def test_carousel_from_three_posts_with_caption_of_post_1(tmp_path):
 
 def test_single_post_item_cannot_make_a_carousel(tmp_path):
     make_day(tmp_path, posts=1, stories=(time(8),))
-    approval.apply_decision(tmp_path, D, "post_1", "approved")
+    approve_posts(tmp_path)
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(12, 5), tmp_path, ig, wa, publish_posts=True)
     assert "create_carousel" not in [c[0] for c in ig.calls]
@@ -167,15 +169,14 @@ def test_late_story_of_previous_la_day_still_publishes(tmp_path):
     assert tick(nxt, tmp_path, ig, wa) == ["story_2"]
 
 
-def test_unapproved_posts_reported_as_held_once_after_the_day(tmp_path):
+def test_unapproved_posts_are_held_silently(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(9, 0), tmp_path, ig, wa, publish_posts=True)
-    assert alerts(wa) == []
     nxt = at(0, 10, D + timedelta(days=1))
     tick(nxt, tmp_path, ig, wa, publish_posts=True)
     tick(nxt + timedelta(minutes=1), tmp_path, ig, wa, publish_posts=True)
-    assert len(alerts(wa)) == 1 and "2026-11-04" in alerts(wa)[0][0]
+    assert alerts(wa) == []  # posts are handled in chat: no "post onay bekliyor" alert
     assert "create_carousel" not in [c[0] for c in ig.calls]
 
 
@@ -206,6 +207,7 @@ def test_post_publishes_at_its_own_time(tmp_path):
     plan.items = [i.model_copy(update={"la_time": time(10)}) if i.kind == "feed" else i for i in plan.items]
     store.save_plan(tmp_path, plan)
     approval.apply_decision(tmp_path, D, None, "approved")
+    approve_posts(tmp_path)
     ig, wa = FakeInstagram(), FakeWhatsApp()
     assert tick(at(9, 59), tmp_path, ig, wa, publish_posts=True) == ["story_1"]
     assert tick(at(10, 0), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
@@ -219,6 +221,7 @@ NUDGE = "hâlâ hikayede yok"
 def _posted_day(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
+    approve_posts(tmp_path)
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(9, 0), tmp_path, ig, wa, publish_posts=True)
     return ig, wa

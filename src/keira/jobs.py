@@ -70,17 +70,14 @@ def user_day(now_utc: datetime) -> date:
     return approval.user_day(now_utc)
 
 
-def _ready_items(data_dir: Path, d: date) -> dict[str, dict]:
-    return {i: e for i, e in store.item_status(data_dir, d).items() if e.get("status") == "ready"}
+_ready_items = approval.ready_stories  # WhatsApp covers stories only: posts are handled in the Claude Code chat
 
 
 def _count_line(data_dir: Path, d: date) -> str:
     plan = store.load_plan(data_dir, d)
     ready = _ready_items(data_dir, d)
-    items = [i for i in plan.items if i.id in ready] if plan else []
-    stories = sum(1 for i in items if i.kind == "story")
-    posts = 1 if any(i.kind == "feed" for i in items) else 0
-    return f"{stories} story" + (f", {posts} post" if posts else "")
+    stories = sum(1 for i in plan.items if i.id in ready) if plan else 0
+    return f"{stories} story"
 
 
 _approval_buttons = approval.approval_buttons
@@ -237,7 +234,9 @@ def _after_regen(settings: Settings, wa, d: date) -> None:
     _safe("regen review", lambda: approval.review(data_dir, d, wa, settings.public_base_url, undecided_only=True))
     plan = store.load_plan(data_dir, d)
     statuses = store.item_status(data_dir, d)
-    missing = [i.id for i in plan.items if statuses.get(i.id, {}).get("status") != "ready"] if plan else []
+    missing = [
+        i.id for i in plan.items if approval.is_story(i.id) and statuses.get(i.id, {}).get("status") != "ready"
+    ] if plan else []
     if missing:
         _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi tamamlandı ama hazır olmayan öğeler var: {', '.join(missing)}")
 

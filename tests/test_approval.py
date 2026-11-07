@@ -14,7 +14,8 @@ def test_apply_decision_single_and_all(tmp_path):
     assert "decision" not in st["story_2"]
     approval.apply_decision(tmp_path, D, None, "rejected")
     st = store.item_status(tmp_path, D)
-    assert {e["decision"] for e in st.values()} == {"rejected"}
+    assert st["story_1"]["decision"] == st["story_2"]["decision"] == "rejected"
+    assert "decision" not in st["post_1"]  # posts are never decided on WhatsApp
     assert all(e["status"] == "ready" for e in st.values())
 
 
@@ -54,8 +55,8 @@ def test_pending_note_window(tmp_path):
     assert approval.pending_note(tmp_path, D, now=t0 + timedelta(minutes=31)) is None
 
 
-def test_review_sends_one_message_per_ready_item(tmp_path):
-    make_day(tmp_path, posts=1)
+def test_review_sends_one_message_per_ready_story(tmp_path):
+    make_day(tmp_path, stories=(time(8), time(11, 30), time(15)), posts=1)
     store.mark_item(tmp_path, D, "story_2", "failed", "qa")
     wa = FakeWhatsApp()
     assert approval.review(tmp_path, D, wa, "https://keira.example/") == 2
@@ -72,4 +73,4 @@ def test_review_sends_items_in_publish_time_order(tmp_path):
     make_day(tmp_path, stories=(time(15), time(9)), posts=1)
     wa = FakeWhatsApp()
     approval.review(tmp_path, D, wa, "https://keira.example/")
-    assert [args[1].split(" - ")[0] for _, args in wa.sent] == ["story_2", "post_1", "story_1"]
+    assert [args[1].split(" - ")[0] for _, args in wa.sent] == ["story_2", "story_1"]

@@ -26,6 +26,7 @@ from keira.store import (
     recent_life_log,
     save_arc,
     save_plan,
+    update_item,
 )
 from keira.weather import la_forecast
 
@@ -123,16 +124,22 @@ def _produce(item, d, today, *, fal, claude, settings, character, lora, guard) -
 
 
 def apply_pinned_post(data_dir: Path, d: date, plan: DayPlan, pinned: list[PlannedItem]) -> DayPlan:
-    """Make the hand-made post the day's post: it replaces any planned post items, its photos are ready as-is."""
+    """Make the hand-made post the day's post: it replaces any planned post items, its photos are ready as-is.
+
+    A pinned post is approved: it is only pinned after the user approved it in chat.
+    """
     statuses = item_status(data_dir, d)
     for item in pinned:
-        if statuses.get(item.id, {}).get("note") == "pinned":
-            continue
-        final = item_path(data_dir, d, item.id, "final")
-        final.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(pinned_dir(data_dir, d) / f"{item.id}.png", final)
-        item_path(data_dir, d, item.id, "jpeg").unlink(missing_ok=True)  # stale jpeg of a planned post
-        mark_item(data_dir, d, item.id, "ready", note="pinned")
+        entry = statuses.get(item.id, {})
+        if entry.get("note") != "pinned":
+            final = item_path(data_dir, d, item.id, "final")
+            final.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(pinned_dir(data_dir, d) / f"{item.id}.png", final)
+            item_path(data_dir, d, item.id, "jpeg").unlink(missing_ok=True)  # stale jpeg of a planned post
+            mark_item(data_dir, d, item.id, "ready", note="pinned")
+            entry = {}
+        if not entry.get("decision"):
+            update_item(data_dir, d, item.id, decision="approved")
     if [i for i in plan.items if i.kind == "feed"] != pinned:
         plan = plan.model_copy(update={"items": [i for i in plan.items if i.kind != "feed"] + list(pinned)})
         save_plan(data_dir, plan)
@@ -157,7 +164,6 @@ def run_day(
         ensure_can_plan(guard, today, PLAN_DAY_ESTIMATE, "plan_day")
         plan = plan_day(
             claude, character, d, arc, recent_life_log(data_dir, d), la_forecast(d), note=note,
-            pinned_post=pinned is not None,
         )
         save_plan(data_dir, plan)
     if pinned is not None:
@@ -200,25 +206,16 @@ def run_day(
 
 
 def summary_tr(plan: DayPlan, report: DayReport, arc_title: str | None = None) -> str:
+    """The WhatsApp summary covers stories only: posts are prepared and approved in the Claude Code chat."""
     d = plan.date
-    stories = sum(1 for i in plan.items if i.kind == "story")
-    posts = sum(1 for i in plan.items if i.kind == "feed")
-    head = f"{stories} story" + (f" + 1 post ({posts} foto)" if posts else "")
+    stories = [i for i in plan.items if i.kind == "story"]
     lines = [
-        f"☀️ Keira'nın {d.day} {MONTHS_TR[d.month - 1]} günü — {head}",
+        f"☀️ Keira'nın {d.day} {MONTHS_TR[d.month - 1]} günü — {len(stories)} story",
         f"📖 Hikâye: {arc_title or plan.arc_beat}, {WEEKDAYS_TR[d.weekday()]}",
         "",
     ]
-    for item in plan.items:
+    for item in stories:
         tr = f"{to_tr(d, item.la_time):%H:%M} TR / {item.la_time:%H:%M} LA"
-        if item.kind == "feed":
-            if item.id != "post_1":
-                continue
-            text = (item.caption or "").splitlines()[0:1]
-            text = text[0] if text else ""
-            more = f" (+{posts - 1} foto)" if posts > 1 else ""
-            lines.append(f"• {tr} — Post" + (f": {text[:50]}" if text else "") + more)
-            continue
         text = (item.overlay_text or "").splitlines()[0:1]
         text = text[0] if text else ""
         lines.append(f"• {tr} — {item.id}" + (f": {text[:50]}" if text else ""))

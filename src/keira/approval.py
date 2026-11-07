@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)
 ALREADY_PUBLISHED = "Zaten paylaşıldı"
 UNCERTAIN_MSG = "Paylaşım durumu belirsiz, Instagram'dan kontrol et"
 NOTHING_CHANGED = "Değişiklik yok"
+SUNDAY_NOTE = "📌 Bugün post ve videolarla ilgilenmeniz gerekiyor efendim."
+SUNDAY_NOTE_SENT = "sunday_note_sent"
 
 Decision = Literal["approved", "rejected", "regenerate"]
 PENDING_TTL = timedelta(minutes=30)
@@ -27,8 +29,19 @@ def user_day(now_utc: datetime) -> date:
     return now_utc.astimezone(TR).date()
 
 
+def is_story(item_id: str) -> bool:
+    """WhatsApp approval covers stories only: posts are prepared and approved in the Claude Code chat."""
+    return item_id.startswith("story_")
+
+
+def ready_stories(data_dir: Path, d: date) -> dict[str, dict]:
+    return {
+        i: e for i, e in store.item_status(data_dir, d).items() if is_story(i) and e.get("status") == "ready"
+    }
+
+
 def _ready_ids(data_dir: Path, d: date) -> list[str]:
-    return [i for i, e in store.item_status(data_dir, d).items() if e.get("status") == "ready"]
+    return list(ready_stories(data_dir, d))
 
 
 def _append_note_to_plan(data_dir: Path, d: date, item_id: str, note: str) -> None:
@@ -68,9 +81,9 @@ def _refusal(entry: dict) -> str | None:
 def apply_decision(
     data_dir: Path, d: date, item_id: str | None, decision: Decision, note: str = ""
 ) -> tuple[list[str], list[str]]:
-    """Returns (applied ids, ids refused because published or in an uncertain publish). item_id=None = every ready item.
+    """Returns (applied ids, ids refused because published or in an uncertain publish). item_id=None = every ready story.
 
-    A published item is never touched. Nothing overrides a pending regenerate, and
+    Only stories are decided here: a post id is neither applied nor refused. A published item is never touched. Nothing overrides a pending regenerate, and
     approve-all never overrides an explicit reject.
     """
     data_dir = Path(data_dir)
@@ -80,7 +93,7 @@ def apply_decision(
     refused: list[str] = []
     for iid in ids:
         entry = statuses.get(iid)
-        if entry is None:
+        if entry is None or not is_story(iid):
             continue
         if _refusal(entry):
             refused.append(iid)
@@ -197,8 +210,8 @@ DECISION_LABELS = {"approved": "✅ onaylı", "rejected": "❌ reddedildi", "reg
 
 
 def decision_status_text(data_dir: Path, d: date) -> str | None:
-    """Where every ready item stands, or None while any of them still waits for a decision."""
-    ready = {i: e for i, e in store.item_status(data_dir, d).items() if e.get("status") == "ready"}
+    """Where every ready story stands, or None while any of them still waits for a decision."""
+    ready = ready_stories(data_dir, d)
     if not ready or any(not e.get("decision") and not e.get("published_id") for e in ready.values()):
         return None
     plan = store.load_plan(data_dir, d)
@@ -217,10 +230,10 @@ SUMMARY_SEEN = "summary_seen"
 
 
 def summary_seen(data_dir: Path, d: date) -> bool:
-    """The user already asked for (and got) the day's summary, or already decided on something."""
+    """The user already asked for (and got) the day's summary, or already decided on a story."""
     if (store.day_dir(data_dir, d) / SUMMARY_SEEN).exists():
         return True
-    return any(e.get("decision") for e in store.item_status(data_dir, d).values())
+    return any(e.get("decision") for i, e in store.item_status(data_dir, d).items() if is_story(i))
 
 
 def _mark_summary_seen(data_dir: Path, d: date) -> None:
@@ -248,7 +261,7 @@ def resend_summary(data_dir: Path, wa, d: date) -> None:
 
 
 def review(data_dir: Path, d: date, wa, base_url: str, *, undecided_only: bool = False) -> int:
-    """Send each ready, unpublished item to WhatsApp with approve / reject / regenerate buttons."""
+    """Send each ready, unpublished story to WhatsApp with approve / reject / regenerate buttons."""
     data_dir = Path(data_dir)
     ensure_media_tokens(data_dir, d)
     plan = store.load_plan(data_dir, d)
@@ -259,7 +272,7 @@ def review(data_dir: Path, d: date, wa, base_url: str, *, undecided_only: bool =
     order = sorted(statuses, key=lambda i: (by_id[i].la_time if i in by_id else time.max, i))
     for item_id in order:
         entry = statuses[item_id]
-        if entry.get("status") != "ready" or entry.get("published_id"):
+        if not is_story(item_id) or entry.get("status") != "ready" or entry.get("published_id"):
             continue
         if undecided_only and entry.get("decision"):
             continue
@@ -287,6 +300,21 @@ def _reply(wa, text: str) -> None:
         log.warning("WhatsApp reply failed: %s", e)
 
 
+def _send_sunday_note(data_dir: Path, wa, d: date, now: datetime) -> None:
+    """On a Sunday, once every ready story of the day has a decision, tell the user once: posts and videos wait in chat."""
+    if d != user_day(now) or d.weekday() != 6:
+        return
+    marker = store.day_dir(data_dir, d) / SUNDAY_NOTE_SENT
+    if marker.exists() or decision_status_text(data_dir, d) is None:
+        return
+    try:
+        wa.send_text(SUNDAY_NOTE)
+    except WhatsAppError as e:
+        log.warning("WhatsApp Sunday note failed: %s", e)  # no marker: the next decision retries it
+        return
+    marker.touch()
+
+
 def _refusal_text(data_dir: Path, d: date, refused: list[str]) -> str:
     if not refused:
         return NOTHING_CHANGED
@@ -301,10 +329,11 @@ def handle_incoming(
     Reply failures are logged and never stop the decision or the regeneration trigger.
     """
     data_dir = Path(data_dir)
+    now = now or datetime.now(timezone.utc)
     if kind == "button":
         action, _, rest = value.partition(":")
         if action not in KNOWN_ACTIONS:
-            resend_summary(data_dir, wa, user_day(now or datetime.now(timezone.utc)))
+            resend_summary(data_dir, wa, user_day(now))
             return None
         try:
             if action in ("approve_all", "review"):
@@ -319,6 +348,7 @@ def handle_incoming(
             applied, refused = apply_decision(data_dir, d, item_id, decision)
             if applied:
                 _reply(wa, "❌ Reddedildi" if decision == "rejected" else "✅ Onaylandı")
+                _send_sunday_note(data_dir, wa, d, now)
             else:
                 _reply(wa, _refusal_text(data_dir, d, refused))
         elif action == "review":
@@ -327,6 +357,9 @@ def handle_incoming(
             entry = store.item_status(data_dir, d).get(item_id)
             if entry is None:
                 return None
+            if not is_story(item_id):
+                _reply(wa, NOTHING_CHANGED)
+                return None
             reason = _refusal(entry)
             if reason:
                 _reply(wa, reason)
@@ -334,11 +367,12 @@ def handle_incoming(
             set_pending(data_dir, d, item_id, now)  # first, so a crash cannot strand the decision
             store.update_item(data_dir, d, item_id, decision="regenerate")
             _reply(wa, "🔄 Yeniden üretiliyor… Not eklemek için şimdi yazın, yoksa 'yok' yazın.")
+            _send_sunday_note(data_dir, wa, d, now)
         return None
     with _PENDING_LOCK:
-        live = _live_pending(data_dir, now or datetime.now(timezone.utc))
+        live = _live_pending(data_dir, now)
         if not live:
-            resend_summary(data_dir, wa, user_day(now or datetime.now(timezone.utc)))
+            resend_summary(data_dir, wa, user_day(now))
             return None
         _, d, item_id, key = live[-1]
         pending = _read_pending(data_dir)

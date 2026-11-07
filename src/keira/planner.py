@@ -3,7 +3,7 @@ from datetime import date
 from keira.character import Character
 from keira.claude_gateway import ClaudeError
 from keira.content import DayPlan, WeeklyArc, arc_errors, validate_day_plan
-from keira.schedule import FEED_TIME, STORY_SLOTS
+from keira.schedule import STORY_SLOTS
 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -81,7 +81,7 @@ SCHEDULE (all times are Los Angeles local time)
 Stories: 3 to 6 per day, each inside one of these slots, with at least one story in the morning slot and one in the evening slot (midday and afternoon are optional):
 {slots}
 Story ids are story_1, story_2, ... in time order. Stories have an optional overlay_text and no caption.
-Each week has one post and two reels. On the post day (the user message says "post day: yes") the plan has a photo dump of 3 to 7 items with kind "feed", ids post_1, post_2, ... (up to post_7), all at {FEED_TIME:%H:%M}. The dump covers the day or week, ordered by the post order rule (with her / without her alternating). post_1 carries the short caption; the other post items have no caption. Post items have no overlay_text. On other days there are no post items.
+Each week has one post and two reels. Plans contain stories only: never add items with kind "feed". The week's post is made separately, outside this plan.
 
 MANUAL TASKS
 manual_tasks is what the user must do by hand, one short line each. Instagram's API cannot add polls, question stickers, links or trending music. If a story needs a poll or question sticker, list it (for example "Story 3: add a poll sticker: denim or leather?"). Reels are not generated yet (video production arrives in a later phase): on a reels day (the user message says "reels day: yes") add one line starting with "Reels idea: " describing the reel. On other days add no reels line. Otherwise leave the list empty.
@@ -144,17 +144,15 @@ def plan_day(
     recent_log: list[tuple[date, str]],
     weather: str | None,
     note: str | None = None,
-    pinned_post: bool = False,
 ) -> DayPlan:
+    """Plan one day's stories; posts never come from the planner (only a pinned post, see daily.apply_pinned_post)."""
     if d.weekday() >= len(arc.beats):
         raise ClaudeError(f"invalid arc: no beat for {WEEKDAYS[d.weekday()]} ({len(arc.beats)} beats)")
     beat = arc.beats[d.weekday()]
-    post_day = d.weekday() == arc.post_day and not pinned_post  # a pinned post is the day's post
     reels_day = d.weekday() in arc.reels_days
     slots = "; ".join(f"{n} {a:%H:%M}-{b:%H:%M}" for n, (a, b) in STORY_SLOTS.items())
     content = (
         f"Plan the day: {WEEKDAYS[d.weekday()]} {d.isoformat()} (Los Angeles).\n"
-        f"post day: {'yes' if post_day else 'no'}\n"
         f"reels day: {'yes' if reels_day else 'no'}\n"
         f"Weekly arc: {arc.title}\n"
         f"Today's beat: {beat}\n"
@@ -167,7 +165,7 @@ def plan_day(
         content += f"\n\nDirection from the creator (follow it): {note}"
     system = build_system_prompt(character)
     plan = claude.parse("plan_day", system=system, content=content, schema=DayPlan, effort="high")
-    errors = validate_day_plan(plan, post_day=post_day)
+    errors = validate_day_plan(plan, post_day=False)
     if not errors:
         return plan
     note = (
@@ -178,7 +176,7 @@ def plan_day(
         + "\n".join(f"- {e}" for e in errors)
     )
     plan = claude.parse("plan_day", system=system, content=note, schema=DayPlan, effort="high")
-    errors = validate_day_plan(plan, post_day=post_day)
+    errors = validate_day_plan(plan, post_day=False)
     if errors:
         raise ClaudeError("invalid plan: " + "; ".join(errors))
     return plan

@@ -1,6 +1,6 @@
 from datetime import datetime, time, timedelta, timezone
 
-from daydata import D, make_day
+from daydata import D, approve_posts, make_day
 from fakes import FakeInstagram, FakeWhatsApp
 
 from keira import approval, publisher, store
@@ -27,7 +27,8 @@ def alerts(wa):
 def test_carousel_excludes_rejected_post(tmp_path):
     make_day(tmp_path, posts=3, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
-    approval.apply_decision(tmp_path, D, "post_2", "rejected")
+    approve_posts(tmp_path)
+    store.update_item(tmp_path, D, "post_2", decision="rejected")
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(12, 5), tmp_path, ig, wa, publish_posts=True)
     (_, (children, _), _), = [c for c in ig.calls if c[0] == "create_carousel"]
@@ -39,7 +40,8 @@ def test_carousel_excludes_rejected_post(tmp_path):
 def test_carousel_with_too_few_after_rejection_errors(tmp_path):
     make_day(tmp_path, posts=2, stories=(time(8),))
     approval.apply_decision(tmp_path, D, None, "approved")
-    approval.apply_decision(tmp_path, D, "post_2", "rejected")
+    approve_posts(tmp_path)
+    store.update_item(tmp_path, D, "post_2", decision="rejected")
     ig, wa = FakeInstagram(), FakeWhatsApp()
     tick(at(12, 5), tmp_path, ig, wa, publish_posts=True)
     assert "create_carousel" not in [c[0] for c in ig.calls]
