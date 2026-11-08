@@ -272,3 +272,59 @@ def test_spent_for_sums_only_that_reel(tmp_path):
     assert spent_for(p, "a") == pytest.approx(1.5)
     assert spent_for(p, "zzz") == 0.0
     assert spent_for(tmp_path / "missing.jsonl", "a") == 0.0
+
+
+def _charge_rows(tmp_path):
+    return [r for r in _rows(tmp_path) if r.get("event") != "enqueued"]
+
+
+def _completed(monkeypatch, result=None):
+    monkeypatch.setattr("fal_client.status", lambda ep, rid, **k: fal_client.Completed(logs=None, metrics={}))
+    monkeypatch.setattr("fal_client.result", lambda ep, rid: result or {"ok": 1})
+
+
+def test_run_priced_then_resume_same_id_charges_once(monkeypatch, tmp_path):
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        return {"a": 1}
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    g = _gw(tmp_path)
+    g.run_priced("reels_video", "e", {}, 1.0, extra={"reel_id": "r1"})
+    _completed(monkeypatch, {"a": 1})
+    assert g.resume_priced("reels_video", "e", "req-1", 1.0, extra={"reel_id": "r1"}) == {"a": 1}
+    rows = _charge_rows(tmp_path)
+    assert len(rows) == 1 and rows[0]["request_id"] == "req-1"
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)
+
+
+def test_unknown_outcome_then_resume_success_charges_once(monkeypatch, tmp_path):
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        raise TimeoutError("lost")
+
+    def bad(*a, **k):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    monkeypatch.setattr("fal_client.status", bad)
+    g = _gw(tmp_path)
+    with pytest.raises(GatewayUnknownOutcome):
+        g.run_priced("reels_video", "e", {}, 1.0, extra={"reel_id": "r1"})
+    _completed(monkeypatch)
+    assert g.resume_priced("reels_video", "e", "req-1", 1.0, extra={"reel_id": "r1"}) == {"ok": 1}
+    assert len(_charge_rows(tmp_path)) == 1
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)
+
+
+def test_two_unknown_resumes_charge_once(monkeypatch, tmp_path):
+    def bad(*a, **k):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr("fal_client.status", bad)
+    g = _gw(tmp_path)
+    for _ in range(2):
+        with pytest.raises(GatewayUnknownOutcome):
+            g.resume_priced("reels_video", "e", "req-1", 1.0, extra={"reel_id": "r1"})
+    assert len(_charge_rows(tmp_path)) == 1
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)

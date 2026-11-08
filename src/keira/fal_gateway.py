@@ -86,7 +86,22 @@ class FalGateway:
             )
         return result
 
-    def _ledger_priced(self, kind: str, endpoint: str, usd: float, extra: dict | None) -> None:
+    def _already_charged(self, request_id: str) -> bool:
+        if not self.ledger_path.exists():
+            return False
+        for line in self.ledger_path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("request_id") == request_id and row.get("event") != "enqueued":
+                return True
+        return False
+
+    def _ledger_priced(
+        self, kind: str, endpoint: str, usd: float, extra: dict | None, request_id: str | None
+    ) -> None:
+        """Charge a request once: a second charge attempt for the same request id is skipped."""
         entry = {
             **(extra or {}),
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -95,6 +110,10 @@ class FalGateway:
             "usd": usd,
         }
         try:
+            if request_id is not None:
+                if self._already_charged(request_id):
+                    return
+                entry["request_id"] = request_id
             self._append_ledger(entry)
         except OSError as e:
             print(
@@ -105,7 +124,7 @@ class FalGateway:
     def _unknown(
         self, kind: str, endpoint: str, usd: float, extra: dict | None, request_id: str, why: Exception
     ) -> GatewayUnknownOutcome:
-        self._ledger_priced(kind, endpoint, usd, extra)
+        self._ledger_priced(kind, endpoint, usd, extra, request_id)
         return GatewayUnknownOutcome(
             f"fal outcome unknown for {kind} ({endpoint}) request {request_id}: {why}", request_id
         )
@@ -164,7 +183,7 @@ class FalGateway:
             if not request_ids:
                 raise GatewayError(str(e)) from e
             self._settle_after_wait(kind, endpoint, usd, extra, request_ids[0], e)
-        self._ledger_priced(kind, endpoint, usd, extra)
+        self._ledger_priced(kind, endpoint, usd, extra, request_ids[0] if request_ids else None)
         return result
 
     def resume_priced(
@@ -185,7 +204,7 @@ class FalGateway:
             result = fal_client.result(endpoint, request_id)
         except Exception as e:
             raise self._unknown(kind, endpoint, usd, extra, request_id, e) from e
-        self._ledger_priced(kind, endpoint, usd, extra)
+        self._ledger_priced(kind, endpoint, usd, extra, request_id)
         return result
 
     def download(self, url: str, dest: Path) -> Path:
