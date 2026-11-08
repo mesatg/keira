@@ -98,3 +98,31 @@ def test_trend_can_spend_ignores_daily_cap_but_respects_monthly_limit(tmp_path):
     g = BudgetGuard(_ledger(tmp_path, [_row("2026-10-05T12:00:00+00:00", 99.5, kind="trends")]))
     assert not g.can_spend(TODAY, 1.0, "trends")
     assert not g.can_spend(TODAY, 1.0, "video")
+
+
+def _guard(tmp_path, kinds_usd):
+    return BudgetGuard(_ledger(tmp_path, [_row("2026-10-22T19:00:00+00:00", usd, kind=k) for k, usd in kinds_usd]))
+
+
+def test_reels_kinds_skip_daily_cap_but_count_monthly(tmp_path):
+    g = _guard(tmp_path, [("reels_video", 4.9)])
+    assert g.day_spend(TODAY) == 0
+    assert g.can_spend(TODAY, 4.9, "lora_render")
+    assert g.month_spend(TODAY) == 4.9
+    assert g.can_spend(TODAY, 4.9, "reels_video")
+
+
+def test_reels_kinds_hard_stop_monthly(tmp_path):
+    g = _guard(tmp_path, [("lora_render", 99.0)])
+    assert not g.can_spend(TODAY, 2.0, "reels_video")
+
+
+def test_month_summary_groups_by_kind(tmp_path):
+    rows = [_row("2026-10-22T19:00:00+00:00", 1.0, kind="qa"), _row("2026-10-22T19:00:00+00:00", 0.5, kind="qa"),
+            _row("2026-10-22T19:00:00+00:00", 2.0, kind="reels_video"),
+            _row("2026-10-22T19:00:00+00:00", 9.0, kind="qa", event="enqueued"),
+            _row("2026-09-30T19:00:00+00:00", 7.0, kind="qa")]
+    s = BudgetGuard(_ledger(tmp_path, rows)).month_summary("2026-10")
+    assert s["by_kind"] == {"qa": 1.5, "reels_video": 2.0}
+    assert s["total_usd"] == 3.5 and s["remaining_usd"] == 96.5
+    assert s["month"] == "2026-10" and s["monthly_limit"] == 100.0

@@ -309,6 +309,17 @@ def create_app(
         )
         return {"server_utc": datetime.now(timezone.utc).isoformat(), "plan": items, "status": status, "scheduler": next_runs}
 
+    @app.get("/admin/spend/{month}", dependencies=[Depends(require_admin)])
+    def admin_spend(month: str) -> dict:
+        """Read-only live spend of one LA month (YYYY-MM) from the ledger."""
+        try:
+            if len(month) != 7:
+                raise ValueError
+            datetime.strptime(month, "%Y-%m")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="month must be YYYY-MM") from None
+        return BudgetGuard(Path(settings.data_dir) / "ledger.jsonl").month_summary(month)
+
     @app.post("/admin/import", dependencies=[Depends(require_admin)])
     async def admin_import(request: Request) -> dict:
         try:
