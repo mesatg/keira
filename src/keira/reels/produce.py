@@ -47,6 +47,7 @@ T = TypeVar("T")
 
 _REEL_ID = re.compile(r"r\d{8}-[0-9a-f]{6}")
 _OUTPUTS = (("video", ".mp4"), ("image", ".png"), ("audio", ".mp3"))
+_QUERY = re.compile(r"\?[^\s'\"]*")
 KEYFRAME_SIZE = "portrait_16_9"
 KEYFRAME_USD = PRICES_USD["lora_render"]
 STEP_TRIES = 3  # per tool: the first try and at most 2 retries
@@ -610,9 +611,13 @@ class ReelRunner:
         extra = {"reel_id": state.id, "step": key}
         with self._step(state, key) as record:
             def attempt(tool: ToolEntry) -> Path:
-                sources = self._step_sources(state, part, index, step, tool)
-                seconds = self._billed_seconds(step, part, tool, previous, sources)
-                cost = catalog.cost(tool.name, seconds=seconds, chars=len(scene.line or ""))
+                if _awaiting_result(record) and record.booked_usd is not None:
+                    # Already paid for: nothing may fail on its inputs now, or the request would be paid for again.
+                    sources, cost = {}, record.booked_usd
+                else:
+                    sources = self._step_sources(state, part, index, step, tool)
+                    seconds = self._billed_seconds(step, part, tool, previous, sources)
+                    cost = catalog.cost(tool.name, seconds=seconds, chars=len(scene.line or ""))
 
                 def run() -> dict:
                     self._gate(state, cost, "reels_video")
@@ -625,6 +630,7 @@ class ReelRunner:
                     arguments.update(tool.fixed_inputs)
                     record.attempts += 1
                     record.tool = tool.name
+                    record.booked_usd = cost
                     return self.fal.run_priced(
                         "reels_video", tool.endpoint, arguments, cost,
                         extra=extra, on_submit=self._on_submit(state, record),
@@ -690,7 +696,10 @@ class ReelRunner:
             return trim_media(self._reference_file(value), target, seconds)
         original = target.with_name(target.name + ".download")
         try:
-            self.fal.download(value, original)
+            try:
+                self.fal.download(value, original)
+            except GatewayError as exc:  # its text quotes the URL, and a signed URL's query must not reach the state
+                raise GatewayError(f"reference download failed: {_QUERY.sub('', str(exc))}") from None
             return trim_media(original, target, seconds)
         finally:
             original.unlink(missing_ok=True)

@@ -758,3 +758,33 @@ def test_redo_note_is_capped_in_the_prompt_only(world):
     assert state.status == "done", state.error
     assert w.fal.video_prompts()[-1] == "spin " + "n" * 300
     assert state.quality_notes[-1] == note
+
+
+@pytest.mark.parametrize(
+    "name, inputs, line",
+    [
+        ("motion_transfer", {"image_url": "$keyframe:0", "video_url": "$reference"}, None),
+        ("lipsync", {"video_url": "$keyframe:0", "audio_url": "$voice"}, "hello"),
+    ],
+)
+def test_awaiting_step_is_fetched_at_its_booked_price_without_touching_media(world, name, inputs, line):
+    from keira.reels.montage import MontageError
+
+    plan = make_plan(video_scene(line=line, steps=[Step(tool=name, inputs=inputs)]))
+    w = world(plan)
+    state = saved(w, plan, tools=[*TOOLS, tool("motion_transfer")])
+    state.request.reference_video = "https://stock.example/long.mp4"
+    with_record(
+        w, state, "s1/step/0", status="submitted", request_id="req-9", attempts=1, tool=name, booked_usd=0.21,
+    )
+    fetched = []
+    download = w.fal.download
+    w.fal.download = lambda url, dest: (fetched.append(url), download(url, dest))[1]
+    w.media_error = MontageError("no probe on a resume")
+
+    w.runner.resume_unfinished()
+
+    (call,) = w.fal.of("reels_video")
+    assert call["op"] == "resume" and call["request_id"] == "req-9" and call["usd"] == pytest.approx(0.21)
+    assert w.trims == [] and "https://stock.example/long.mp4" not in fetched
+    assert load_state(w.data_dir, state.id).status == "done"

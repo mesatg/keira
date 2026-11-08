@@ -776,3 +776,42 @@ def test_extra_tool_without_endpoint_or_price_fails_before_spending(world, updat
     w = world()
     state = w.go(extra_tools=[tool("kling_i2v").model_copy(update=update), *TOOLS[1:]])
     assert state.status == "failed" and "kling_i2v" in state.error and w.no_spend()
+
+
+def test_failed_reference_download_keeps_the_signed_query_out_of_status_and_state(world):
+    from fakes import FakeWhatsApp
+    from fastapi.testclient import TestClient
+
+    from keira.app import create_app
+    from keira.config import Settings
+
+    signed = "https://x.example/a.mp4?token=s3cret"
+
+    w = world(make_plan(video_scene(steps=[MOTION_STEP])))
+    download = w.fal.download
+
+    def refuse_reference(url, dest):
+        if url == signed:
+            raise GatewayError(f"Client error '403 Forbidden' for url '{url}'")
+        return download(url, dest)
+
+    w.fal.download = refuse_reference
+    state = w.go(extra_tools=[motion_tool(), *TOOLS], reference_video=signed)
+    assert state.status == "failed" and "403 Forbidden" in state.error and "https://x.example/a.mp4" in state.error
+    assert "s3cret" not in state.error
+
+    saved = json.loads((w.reel_dir(state) / "state.json").read_text(encoding="utf-8"))
+    assert saved["request"].pop("reference_video") == signed  # kept here on purpose: a resume has to fetch it again
+    assert "s3cret" not in json.dumps(saved)
+
+    settings = Settings(data_dir=w.data_dir, _env_file=None, admin_token="adm")
+    client = TestClient(create_app(settings, wa=FakeWhatsApp(), run_regen=lambda d: None))
+    response = client.get(f"/admin/reels/{state.id}", headers={"Authorization": "Bearer adm"})
+    assert response.status_code == 200 and "s3cret" not in response.text
+
+
+def test_booked_price_is_saved_with_the_submitted_request(world):
+    w = world()
+    w.go()
+    during = next(s for s in w.fal.after_submit if "s1/step/0" in s.steps)
+    assert during.steps["s1/step/0"].booked_usd == pytest.approx(0.35)

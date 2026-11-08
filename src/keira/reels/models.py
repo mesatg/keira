@@ -100,6 +100,7 @@ class StepRecord(BaseModel):
     tool: str | None = None  # the catalog tool a fal request went to; a fallback may differ from the plan
     output: str | None = None
     attempts: int = 0
+    booked_usd: float | None = None  # what the submitted request was booked at; a fetch reuses it
 
 
 class ReelRequest(BaseModel):

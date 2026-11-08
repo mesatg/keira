@@ -704,3 +704,18 @@ def test_media_seconds_reads_an_audio_only_file():
         return subprocess.CompletedProcess(argv, 0, json.dumps({"format": {"duration": "7.5"}}), "")
 
     assert media_seconds(Path("voice.mp3"), run=run) == 7.5
+
+
+def test_trim_media_makes_video_dimensions_even_for_yuv420p(tmp_path):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        Path(argv[-1]).write_bytes(b"cut")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    trim_media(tmp_path / "in.mp4", tmp_path / "out.mp4", 3.0, run=run)
+    trim_media(tmp_path / "in.mp3", tmp_path / "out.m4a", 3.0, run=run)
+    video, sound = seen
+    assert video[video.index("-vf") + 1] == "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    assert "-vf" not in sound

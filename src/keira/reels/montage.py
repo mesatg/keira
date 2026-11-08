@@ -493,7 +493,9 @@ def media_seconds(path: Path, *, run=subprocess.run) -> float:
 
 def trim_media(source: Path, target: Path, seconds: float, *, run=subprocess.run) -> Path:
     """Writes the first seconds of source to target, re-encoded so the cut is exact; .m4a keeps the sound only."""
-    codec = ["-vn", "-c:a", "aac", "-b:a", "192k"] if target.suffix == ".m4a" else ENCODE
+    # yuv420p in ENCODE refuses odd dimensions, which a phone or stock reference can have.
+    even = ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *ENCODE]
+    codec = ["-vn", "-c:a", "aac", "-b:a", "192k"] if target.suffix == ".m4a" else even
     part = target.with_name(f"{target.stem}.part{target.suffix}")
     argv = ["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source), "-t", _num(seconds)]
     try:
