@@ -444,13 +444,16 @@ def _saved_plan_state(w, plan, *, cap=REEL_CAP_USD, **request) -> ReelState:
 
 def test_saved_plan_with_refused_tool_fails_before_spending(world):
     w = world()
-    plan = make_plan(video_scene(steps=[Step(tool="motion_transfer", inputs={"image_url": "$keyframe:0"})]))
+    plan = make_plan(video_scene(steps=[Step(tool="not_in_catalog", inputs={"image_url": "$keyframe:0"})]))
     state = w.runner.run(_saved_plan_state(w, plan).id)
-    assert state.status == "failed" and "motion_transfer" in state.error
+    assert state.status == "failed" and "not_in_catalog" in state.error
     assert w.no_spend()
 
 
-def test_line_without_a_verified_voice_tool_fails_before_spending(world):
+def test_line_without_a_verified_voice_tool_fails_before_spending(world, monkeypatch):
+    from keira.reels import catalog
+
+    monkeypatch.setattr(catalog, "BASE_TOOLS", [t for t in catalog.BASE_TOOLS if t.name != "elevenlabs_tts"])
     w = world()
     state = w.runner.start(ReelRequest(brief="b", extra_tools=[tool("kling_i2v")]))
     folder = w.reel_dir(state)

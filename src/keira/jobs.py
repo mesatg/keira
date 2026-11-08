@@ -368,10 +368,45 @@ def make_analyze(settings: Settings) -> Callable[[TrendReport, TrendIdea], bool]
     return run
 
 
+def make_reel_runner(settings: Settings):
+    """The real (paid) reel runner. VoiceGateway needs no key until a line is spoken, so ElevenLabs stays optional."""
+    from keira.budget import BudgetGuard
+    from keira.character import load_character
+    from keira.claude_gateway import ClaudeGateway
+    from keira.config import LORA_FILE, REFERENCE_IMAGE
+    from keira.fal_gateway import FalGateway
+    from keira.lora import load_lora
+    from keira.reels.produce import ReelRunner
+    from keira.reels.voice import VoiceGateway
+    from keira.trends.report import frame_path, load_report
+
+    data_dir = Path(settings.data_dir)
+
+    def load_idea(week: str, idea_id: str) -> tuple[TrendIdea | None, list[Path]]:
+        report = load_report(data_dir, week)
+        idea = next((i for i in report.ideas if i.id == idea_id), None) if report is not None else None
+        if idea is None:
+            return None, []
+        paths = (frame_path(data_dir, week, idea_id, name) for name in idea.frame_names)
+        return idea, [path for path in paths if path is not None]
+
+    return ReelRunner(
+        data_dir,
+        FalGateway(settings),
+        ClaudeGateway(settings),
+        VoiceGateway(settings),
+        BudgetGuard(data_dir / "ledger.jsonl"),
+        load_lora(LORA_FILE),
+        load_character(),
+        REFERENCE_IMAGE,
+        load_idea,
+    )
+
+
 # --- wiring ---------------------------------------------------------------------------------
 
 
-_LOCKS = {name: threading.Lock() for name in JOB_NAMES}
+_LOCKS = {name: threading.Lock() for name in (*JOB_NAMES, "reels")}  # reels start from their own admin routes
 
 
 def is_running(name: str) -> bool:

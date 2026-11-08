@@ -299,7 +299,7 @@ def test_line_without_a_verified_voice_tool_is_an_invalid_plan():
     voiced = plan(scene(line="hi"))
     silent = plan()
     fake = FakeClaude([voiced, silent])
-    assert run(fake, cat=Catalog([tool("kling_i2v")])) is silent
+    assert run(fake, cat=Catalog([tool("kling_i2v"), tool("elevenlabs_tts", verified="")])) is silent
     assert "elevenlabs_tts" in text_of(fake.calls[1])
 
 

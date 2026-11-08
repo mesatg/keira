@@ -249,8 +249,8 @@ class ReelRunner:
                 resumed.append(reel_id)
         return resumed
 
-    def resume(self, reel_id: str, *, cap_usd: float) -> ReelState:
-        """Continues a stopped reel under a new cap."""
+    def check_resume(self, reel_id: str, *, cap_usd: float) -> None:
+        """Raises KeyError or ValueError when this reel cannot continue under this cap; changes nothing."""
         state = self._stored(reel_id)
         if state.status not in ("needs_budget", "failed"):
             raise ValueError(f"reel {reel_id} is {state.status}, only a stopped reel can be resumed")
@@ -259,6 +259,11 @@ class ReelRunner:
         spent = spent_for(self.guard.ledger_path, reel_id)
         if cap_usd <= spent:
             raise ValueError(f"a cap of ${cap_usd:.2f} is not above the ${spent:.2f} already spent")
+
+    def resume(self, reel_id: str, *, cap_usd: float) -> ReelState:
+        """Continues a stopped reel under a new cap."""
+        self.check_resume(reel_id, cap_usd=cap_usd)
+        state = self._stored(reel_id)
         state.cap_usd = cap_usd
         save_state(self.data_dir, state)
         return self.run(reel_id)

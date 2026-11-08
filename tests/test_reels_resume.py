@@ -356,8 +356,11 @@ def test_fallback_gets_the_same_retries_once_and_is_not_chained(world):
     assert w.fal.endpoints() == ["fal-ai/kling_i2v"] * 3 + ["fal-ai/backup_i2v"] * 3
 
 
-@pytest.mark.parametrize("fallback", ["no_such_tool", "motion_transfer", "elevenlabs_tts"])
-def test_fallback_that_cannot_run_is_not_used(world, fallback):
+@pytest.mark.parametrize("fallback", ["no_such_tool", "unverified_tool", "elevenlabs_tts"])
+def test_fallback_that_cannot_run_is_not_used(world, fallback, monkeypatch):
+    from keira.reels import catalog
+
+    monkeypatch.setattr(catalog, "BASE_TOOLS", [*catalog.BASE_TOOLS, tool("unverified_tool", verified="")])
     w = world()
     w.fal.video_failures = [GatewayError("boom")] * 20
     state = w.go(extra_tools=backed_up(fallback=fallback))

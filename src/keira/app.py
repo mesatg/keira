@@ -5,18 +5,25 @@ import os
 import secrets
 import shutil
 import tarfile
+import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Callable
+from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from pydantic import BaseModel, Field
 
 from keira import approval, jobs, store
-from keira.budget import BudgetGuard
-from keira.config import Settings
+from keira.budget import BudgetGuard, spent_for
+from keira.config import REEL_CAP_USD, Settings
 from keira.publisher import media_path
+from keira.reels.models import ReelRequest
+from keira.reels.montage_check import montage_check
+from keira.reels.produce import ReelRunner, RefusedByBudget, load_state
 from keira.trends.models import TrendIdea, TrendReport
 from keira.trends.report import frame_path, list_weeks, load_report, render_html, render_index, save_report
 from keira.whatsapp import parse_webhook, verify_signature
@@ -44,6 +51,38 @@ parties.</p>
 <p>To request deletion of any data, email kei.inla.official@gmail.com.</p>
 </body></html>
 """
+
+
+class _ProduceBody(ReelRequest):
+    cap_usd: float = Field(default=REEL_CAP_USD, gt=0, allow_inf_nan=False)
+
+
+class _ResumeBody(BaseModel):
+    cap_usd: float
+
+
+class _RedoBody(BaseModel):
+    scenes: list[str]
+    note: str | None = None
+
+
+def _source_allowed(data_dir: Path, value: str) -> bool:
+    """A reference or sound guide is an https URL or the plain name of a file in reels/references."""
+    if value.startswith("https://"):
+        return bool(urlsplit(value).hostname)
+    if not value or ".." in value or any(c in value for c in "/\\:\0"):
+        return False
+    return (Path(data_dir) / "reels" / "references" / value).is_file()
+
+
+def _checked(action: Callable[[], object]) -> None:
+    """Runs a check of the reel runner and turns its refusals into HTTP errors."""
+    try:
+        action()
+    except KeyError:
+        raise HTTPException(status_code=404) from None
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
 
 
 def _import_name(member: tarfile.TarInfo) -> PurePosixPath:
@@ -114,17 +153,26 @@ def create_app(
     scheduler=None,
     scan: Callable[[str, datetime, bool], TrendReport] | None = None,
     analyze: Callable[[TrendReport, TrendIdea], bool] | None = None,
+    reels: ReelRunner | None = None,
 ) -> FastAPI:
     """scheduler (a started-in-lifespan APScheduler) is optional; tests leave it out.
 
     scan and analyze are the weekly trend scan and the one-idea re-analysis (False: refused by the budget,
-    nothing to save); None when Apify is not set up.
+    nothing to save); None when Apify is not set up. reels is the reel runner; None when fal or Anthropic is not set up.
     """
+
+    def resume_reels() -> None:
+        try:
+            jobs.with_lock("reels", reels.resume_unfinished)
+        except Exception:  # noqa: BLE001 - a reel that cannot resume must never take the app down
+            log.exception("resume of unfinished reels failed")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if scheduler is not None:
             scheduler.start()
+        if reels is not None:
+            threading.Thread(target=resume_reels, name="reels-resume", daemon=True).start()
         try:
             yield
         finally:
@@ -273,6 +321,105 @@ def create_app(
         background.add_task(jobs.with_lock, "trend_scan", work)
         return {"ok": True, "week": week, "idea": idea_id}
 
+    # Taken before a reel is touched and held until its job ends, so a second request in the gap before the
+    # background job starts cannot leave a queued reel behind that a later restart would pay for.
+    reel_slot = threading.Lock()
+
+    def runner() -> ReelRunner:
+        if reels is None:
+            raise HTTPException(status_code=503, detail="reels not configured")
+        return reels
+
+    def launch_reel(background: BackgroundTasks, prepare: Callable[[], tuple[dict, Callable[[], object] | None]]) -> dict:
+        """Runs prepare while holding the slot, then its work in the background; no work means nothing to run."""
+        if jobs.is_running("reels") or not reel_slot.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="a reel is already running")
+        try:
+            body, work = prepare()
+        except Exception:
+            reel_slot.release()
+            raise
+        if work is None:
+            reel_slot.release()
+            return body
+
+        def job() -> None:
+            try:
+                jobs.with_lock("reels", work)
+            except Exception:  # noqa: BLE001 - run() saves its own failures, this is whatever escapes it
+                log.exception("reel job failed")
+            finally:
+                reel_slot.release()
+
+        background.add_task(job)
+        return body
+
+    @app.post("/admin/reels/montage-check", dependencies=[Depends(require_admin)])
+    def admin_reels_montage_check() -> dict:
+        return montage_check()
+
+    @app.post("/admin/reels/produce", dependencies=[Depends(require_admin)])
+    def admin_reels_produce(payload: _ProduceBody, background: BackgroundTasks) -> dict:
+        reel_runner = runner()
+        if (payload.idea_id and not payload.week) or not (payload.idea_id or (payload.brief or "").strip()):
+            raise HTTPException(status_code=400, detail="a reel needs idea_id with week, or a brief")
+        for source in (payload.reference_video, payload.sound_guide):
+            if source is not None and not _source_allowed(settings.data_dir, source):
+                raise HTTPException(status_code=400, detail="must be an https URL or a file in reels/references")
+        if payload.idea_id and reel_runner.load_idea(payload.week, payload.idea_id)[0] is None:
+            raise HTTPException(status_code=404)
+        request = ReelRequest(**payload.model_dump(exclude={"cap_usd"}))
+
+        def prepare() -> tuple[dict, Callable[[], object] | None]:
+            try:
+                state = reel_runner.start(request, cap_usd=payload.cap_usd)
+            except RefusedByBudget:
+                return {"ok": False, "reason": "budget"}, None
+            return {"ok": True, "reel_id": state.id}, partial(reel_runner.run, state.id)
+
+        return launch_reel(background, prepare)
+
+    def stored_reel(reel_id: str):
+        state = load_state(settings.data_dir, reel_id)  # checks the id's format before it builds any path
+        if state is None:
+            raise HTTPException(status_code=404)
+        return state
+
+    @app.get("/admin/reels/{reel_id}", dependencies=[Depends(require_admin)])
+    def admin_reels_status(reel_id: str) -> dict:
+        state = stored_reel(reel_id)
+        ledger = Path(settings.data_dir) / "ledger.jsonl"
+        view = state.model_dump(exclude={"steps": {"__all__": {"request_id"}}})
+        return {**view, "spent_usd": round(spent_for(ledger, state.id), 4)}
+
+    @app.get("/admin/reels/{reel_id}/video", dependencies=[Depends(require_admin)])
+    def admin_reels_video(reel_id: str) -> FileResponse:
+        state = stored_reel(reel_id)
+        path = Path(settings.data_dir) / "reels" / state.id / "final.mp4"
+        if not path.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="video/mp4")
+
+    @app.post("/admin/reels/{reel_id}/resume", dependencies=[Depends(require_admin)])
+    def admin_reels_resume(reel_id: str, payload: _ResumeBody, background: BackgroundTasks) -> dict:
+        reel_runner = runner()
+
+        def prepare() -> tuple[dict, Callable[[], object]]:
+            _checked(lambda: reel_runner.check_resume(reel_id, cap_usd=payload.cap_usd))
+            return {"ok": True, "reel_id": reel_id}, partial(reel_runner.resume, reel_id, cap_usd=payload.cap_usd)
+
+        return launch_reel(background, prepare)
+
+    @app.post("/admin/reels/{reel_id}/redo", dependencies=[Depends(require_admin)])
+    def admin_reels_redo(reel_id: str, payload: _RedoBody, background: BackgroundTasks) -> dict:
+        reel_runner = runner()
+
+        def prepare() -> tuple[dict, Callable[[], object]]:
+            _checked(lambda: reel_runner.redo(reel_id, payload.scenes, payload.note))
+            return {"ok": True, "reel_id": reel_id}, partial(reel_runner.run, reel_id)
+
+        return launch_reel(background, prepare)
+
     @app.post("/admin/run/{job}", dependencies=[Depends(require_admin)])
     def admin_run(job: str, background: BackgroundTasks) -> dict:
         if job not in jobs.JOB_NAMES:
@@ -368,6 +515,12 @@ def build_default_app() -> FastAPI:
     run_regen = jobs.regen_in_thread(settings, run_day, wa)
     scan = jobs.make_scan(settings) if settings.apify_token else None
     analyze = jobs.make_analyze(settings) if settings.apify_token else None
+    reels = None
+    if settings.fal_key and settings.anthropic_api_key:
+        try:
+            reels = jobs.make_reel_runner(settings)
+        except Exception:  # noqa: BLE001 - stories keep running even if the reel side cannot start
+            log.exception("reel runner could not be built, reels stay off")
     scheduler = None
     if os.environ.get("KEIRA_DISABLE_SCHEDULER") != "1":
         scheduler = BackgroundScheduler(timezone="UTC")
@@ -375,7 +528,8 @@ def build_default_app() -> FastAPI:
             scheduler, settings, jobs.Deps(wa=wa, ig=ig, run_day=run_day, run_regen=run_regen, scan=scan)
         )
     return create_app(
-        settings, wa=wa, run_regen=run_regen, ig=ig, run_day=run_day, scheduler=scheduler, scan=scan, analyze=analyze
+        settings, wa=wa, run_regen=run_regen, ig=ig, run_day=run_day, scheduler=scheduler, scan=scan, analyze=analyze,
+        reels=reels,
     )
 
 

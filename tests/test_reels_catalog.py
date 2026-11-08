@@ -1,7 +1,7 @@
 import pytest
 
 from keira.character import Scene
-from keira.reels.catalog import BASE_TOOLS, Catalog, PlanInvalid, ToolRefused, validate_plan
+from keira.reels.catalog import Catalog, PlanInvalid, ToolRefused, validate_plan
 from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound, Step, ToolEntry
 
 
@@ -53,11 +53,8 @@ def test_extra_verified_tool_is_callable_without_code():
     assert Catalog([tool()]).get("x").endpoint == "fal-ai/x"
 
 
-def test_base_flux_keyframe_verified_others_not():
+def test_base_flux_keyframe_is_per_call():
     assert Catalog().get("flux_keyframe").unit == "per_call"
-    for t in BASE_TOOLS:
-        if t.name != "flux_keyframe":
-            assert t.verified_on == ""
 
 
 def test_cost_by_unit():
@@ -68,8 +65,8 @@ def test_cost_by_unit():
 
 
 def test_prompt_text_lists_verified_only():
-    text = Catalog([tool()]).prompt_text()
-    assert "flux_keyframe" in text and "- x " in text and "kling_i2v" not in text
+    text = Catalog([tool(), tool("hidden", verified="")]).prompt_text()
+    assert "flux_keyframe" in text and "- x " in text and "hidden" not in text
 
 
 def test_valid_default_plan_passes():

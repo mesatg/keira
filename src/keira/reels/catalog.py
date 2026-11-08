@@ -28,14 +28,59 @@ BASE_TOOLS: list[ToolEntry] = [
         verified_on="2026-11-08",
         input_note="Keira LoRA still image from a keyframe scene.",
     ),
-    ToolEntry(name="kling_i2v", endpoint="", provider="fal", unit="per_second", usd=0.0,
-              input_note="Image to video."),
-    ToolEntry(name="motion_transfer", endpoint="", provider="fal", unit="per_second", usd=0.0,
-              input_note="Transfer the motion of a reference video onto a keyframe."),
-    ToolEntry(name="lipsync", endpoint="", provider="fal", unit="per_second", usd=0.0,
-              input_note="Lip-sync a video to a voice track."),
-    ToolEntry(name="elevenlabs_tts", endpoint="", provider="elevenlabs", unit="per_1k_chars", usd=0.0,
-              input_note="Text to speech."),
+    ToolEntry(
+        name="kling_i2v",
+        endpoint="fal-ai/kling-video/v2.6/pro/image-to-video",
+        provider="fal",
+        unit="per_second",
+        usd=0.07,
+        verified_on="2026-11-08",
+        input_note=(
+            "Image to video. Inputs: prompt (required), start_image_url (required), end_image_url (optional last "
+            'frame), negative_prompt (optional), duration (the string "5" or "10", default "5"), generate_audio. '
+            "Always send generate_audio false: this price is for silent video, and fal bills $0.14/s when it is "
+            "left out because it defaults to true."
+        ),
+    ),
+    ToolEntry(
+        name="motion_transfer",
+        endpoint="fal-ai/kling-video/v2.6/standard/motion-control",
+        provider="fal",
+        unit="per_second",
+        usd=0.07,
+        verified_on="2026-11-08",
+        input_note=(
+            "Transfers the motion of a reference video onto a keyframe. Inputs: image_url (required), video_url "
+            '(required), character_orientation (required, "video" for a reference up to 30s or "image" up to 10s), '
+            "prompt (optional), keep_original_sound (optional). The clip is as long as the reference video."
+        ),
+    ),
+    ToolEntry(
+        name="lipsync",
+        endpoint="fal-ai/sync-lipsync/v2",
+        provider="fal",
+        unit="per_second",
+        usd=0.05,
+        verified_on="2026-11-08",
+        input_note=(
+            "Lip-syncs a video to a voice track. Inputs: video_url (required), audio_url (required), sync_mode "
+            "(optional: cut_off, loop, bounce, silence or remap; default cut_off). Leave model out: this price is "
+            "for the default lipsync-2."
+        ),
+    ),
+    ToolEntry(
+        name="elevenlabs_tts",
+        endpoint="https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+        provider="elevenlabs",
+        unit="per_1k_chars",
+        usd=0.36,
+        verified_on="2026-11-08",
+        input_note=(
+            "Keira's voice, spoken from a scene's line field; it is never a step. The price is the highest "
+            "overage rate of any plan tier (about $0.36 per extra minute, about 1k characters), kept high on "
+            "purpose so the budget never undercounts; the API list rate for Multilingual v2 is $0.08."
+        ),
+    ),
 ]
 
 PLACEHOLDER = re.compile(r"\$(?:keyframe:(\d+)|(keyframe)\b|(prev)|(voice)|(reference)|(sound_guide))")
