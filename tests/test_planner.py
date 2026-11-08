@@ -180,7 +180,7 @@ def test_system_prompt_has_style_pov_and_narrative_rules():
     s = build_system_prompt(c)
     assert "STYLE" in s
     assert c.persona["style"] in s
-    for needle in ("keira_visible=false", "POV", "never stiff poses", "step-by-step",
+    for needle in ("keira_visible=false", "POV", "never stiff or catalog-like", "step-by-step",
                    "poll", "post_1 always has keira_visible=true", "full body rarely"):
         assert needle in s
     assert "2026" not in s
@@ -262,3 +262,22 @@ def test_system_prompt_has_post_order_rule():
     s = build_system_prompt(load_character())
     assert "alternate with photos without her" in s
     assert "most eye-catching (post_1) to the most ordinary" in s
+
+
+def test_system_prompt_dresses_for_weather_cooks_rarely_poses_confidently():
+    s = build_system_prompt(load_character())
+    assert "Dress for today's LA weather" in s
+    assert "only when it is genuinely cold" in s
+    assert "Never a sweater on a warm day" in s
+    assert "cooks at home at most once a week" in s
+    assert "cooking a Korean dish at home" not in s
+    assert "Natural but confident" in s
+    assert "Candid, unposed moments only" not in s
+    assert "kimchi jar thread is over" in s
+
+
+def test_character_style_is_weather_driven_not_sweaters():
+    c = load_character()
+    assert "dressed for the actual LA weather" in c.persona["style"]
+    assert not c.persona["style"].startswith("Cozy")
+    assert "not posed" not in c.style_suffix
