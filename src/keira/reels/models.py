@@ -92,6 +92,7 @@ class StepRecord(BaseModel):
     key: str
     status: Literal["pending", "submitted", "done", "failed"]
     request_id: str | None = None
+    tool: str | None = None  # the catalog tool a fal request went to; a fallback may differ from the plan
     output: str | None = None
     attempts: int = 0
 

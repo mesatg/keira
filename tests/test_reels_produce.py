@@ -105,6 +105,17 @@ class ReelFal(FakeGateway):
         _append(self.ledger, {**extra, "kind": kind, "usd": usd})
         return result
 
+    def resume_priced(self, kind, endpoint, request_id, usd, *, extra=None):
+        if kind == "reels_keyframe":
+            self.results.append({"images": [{"url": "https://fal/i.png"}], "has_nsfw_concepts": [False]})
+        else:
+            self.results.append(self.video_result)
+        result = super().resume_priced(kind, endpoint, request_id, usd, extra=extra)
+        if kind == "reels_video" and self.fail_video is not None:
+            raise self.fail_video
+        _append(self.ledger, {**extra, "kind": kind, "usd": usd})
+        return result
+
     def kinds(self) -> list[str]:
         return [c["kind"] for c in self.priced_calls]
 
