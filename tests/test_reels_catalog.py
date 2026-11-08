@@ -132,9 +132,18 @@ def test_plan_with_no_scenes_rejected():
         check(plan([]))
 
 
-def test_scene_with_no_steps_rejected():
-    with pytest.raises(PlanInvalid, match="no steps"):
-        check(plan([scene(steps=[])]))
+def test_scene_with_neither_steps_nor_keyframes_rejected():
+    with pytest.raises(PlanInvalid, match="no steps and no keyframes"):
+        check(plan([scene(steps=[], keyframes=0)]))
+
+
+def test_stills_only_scene_is_valid():
+    check(plan([scene(steps=[], keyframes=1)]))
+    check(plan([scene("a", steps=[], keyframes=2), scene("b")]))
+
+
+def test_scene_with_steps_but_no_keyframes_is_valid():
+    check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$reference"})], keyframes=0)]), ref=True)
 
 
 @pytest.mark.parametrize("dur", [0, -1.0, float("nan")])

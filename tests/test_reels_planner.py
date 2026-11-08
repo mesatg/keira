@@ -150,6 +150,14 @@ def test_system_prompt_carries_the_remaining_rules(fake):
         assert needle in s, needle
 
 
+def test_system_prompt_allows_stills_only_scenes_at_no_video_cost(fake):
+    s = call_system(fake)
+    assert "stills only" in s
+    assert "no video cost" in s
+    assert "runs its keyframe through a tool" not in s
+    assert "at least one step" not in s
+
+
 def test_system_prompt_states_the_budget_limit(fake):
     assert "$3.5" in call_system(fake)
 
@@ -370,6 +378,18 @@ def test_estimate_counts_voice_keyframes_and_checks_for_every_scene():
     )
     expected = 3 * KEYFRAME_USD + 0.07 * 7.0 + 0.30 * 0.5 + qa(3, 2)
     assert estimate_plan(p, catalog()) == pytest.approx(expected)
+
+
+def test_estimate_adds_nothing_for_a_stills_only_scene():
+    still = PlannedScene(id="a", goal="g", duration_s=3.0, keyframes=[kf()], steps=[])
+    assert estimate_plan(plan(still), catalog()) == pytest.approx(KEYFRAME_USD + qa(1, 1))
+
+
+def test_stills_only_plan_passes_write_plan():
+    still = plan(PlannedScene(id="a", goal="g", duration_s=3.0, keyframes=[kf()], steps=[]))
+    fake = FakeClaude([still])
+    assert run(fake) is still
+    assert len(fake.calls) == 1
 
 
 def test_estimate_charges_per_call_steps_once():

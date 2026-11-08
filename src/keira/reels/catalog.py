@@ -103,8 +103,8 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
             raise PlanInvalid(f"scene {scene.id}: duration_s must be above 0")
         if len(scene.keyframes) > MAX_KEYFRAMES:
             raise PlanInvalid(f"scene {scene.id}: more than {MAX_KEYFRAMES} keyframes")
-        if not scene.steps:
-            raise PlanInvalid(f"scene {scene.id}: no steps")
+        if not scene.steps and not scene.keyframes:
+            raise PlanInvalid(f"scene {scene.id}: no steps and no keyframes")
         for i, step in enumerate(scene.steps):
             try:
                 catalog.get(step.tool)
