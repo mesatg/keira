@@ -211,3 +211,35 @@ class FakeApify:
             with self.ledger_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
         return list(result)
+
+
+class FakeVoice:
+    """Test double for VoiceGateway; writes placeholder bytes, records calls, never touches the network.
+
+    With ledger_path set, each successful call appends a `reels_voice` ledger row.
+    """
+
+    def __init__(self, usd: float = 0.05, ledger_path: Path | None = None, fail: Exception | None = None):
+        self.usd = usd
+        self.ledger_path = ledger_path
+        self.fail = fail
+        self.calls: list[dict] = []
+
+    def speak(self, text: str, dest: Path, *, usd: float, extra: dict) -> Path:
+        self.calls.append({"text": text, "dest": dest, "usd": usd, "extra": extra})
+        if self.fail is not None:
+            raise self.fail
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"fake-mp3")
+        if self.ledger_path is not None:
+            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                **extra,
+                "ts": datetime.now(UTC).isoformat(),
+                "kind": "reels_voice",
+                "service": "elevenlabs",
+                "usd": usd,
+            }
+            with self.ledger_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        return dest

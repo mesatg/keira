@@ -106,6 +106,8 @@ class Settings(BaseSettings):
 
     fal_key: str = ""
     anthropic_api_key: str = ""
+    elevenlabs_api_key: str = ""
+    kei_voice_id: str = ""
     data_dir: Path = ROOT / "data"
 
     ig_access_token: str = ""
