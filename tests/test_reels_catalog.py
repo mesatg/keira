@@ -1,0 +1,127 @@
+import pytest
+
+from keira.character import Scene
+from keira.reels.catalog import BASE_TOOLS, Catalog, PlanInvalid, ToolRefused, validate_plan
+from keira.reels.models import Overlay, PlannedScene, ReelPlan, Sound, Step, ToolEntry
+
+
+def tool(name="x", unit="per_call", usd=1.0, verified="2026-11-08"):
+    return ToolEntry(name=name, endpoint=f"fal-ai/{name}", provider="fal", unit=unit, usd=usd, verified_on=verified)
+
+
+def kf():
+    return Scene(setting="s", outfit="o", lighting="l", framing="f", expression="e")
+
+
+def scene(sid="a", dur=5.0, steps=None, line=None, keyframes=1):
+    return PlannedScene(
+        id=sid,
+        goal="g",
+        duration_s=dur,
+        keyframes=[kf() for _ in range(keyframes)],
+        steps=steps if steps is not None else [Step(tool="flux_keyframe", inputs={"p": "$keyframe:0"})],
+        line=line,
+    )
+
+
+def plan(scenes, overlays=None):
+    return ReelPlan(
+        concept="c", trend_mechanic="t", sound=Sound(mode="none"), scenes=scenes, overlays=overlays or []
+    )
+
+
+def check(p, ref=False, guide=False):
+    validate_plan(p, Catalog(), has_reference=ref, has_sound_guide=guide)
+
+
+def test_unverified_tool_is_refused():
+    with pytest.raises(ToolRefused):
+        Catalog([tool(verified="")]).get("x")
+
+
+def test_unknown_tool_is_refused():
+    with pytest.raises(ToolRefused):
+        Catalog().get("nope")
+
+
+def test_extra_verified_tool_is_callable_without_code():
+    assert Catalog([tool()]).get("x").endpoint == "fal-ai/x"
+
+
+def test_base_flux_keyframe_verified_others_not():
+    assert Catalog().get("flux_keyframe").unit == "per_call"
+    for t in BASE_TOOLS:
+        if t.name != "flux_keyframe":
+            assert t.verified_on == ""
+
+
+def test_cost_by_unit():
+    c = Catalog([tool("ps", "per_second", 0.07), tool("pk", "per_1k_chars", 0.3), tool("pc", usd=0.5)])
+    assert c.cost("ps", seconds=5) == pytest.approx(0.35)
+    assert c.cost("pk", chars=500) == pytest.approx(0.15)
+    assert c.cost("pc") == pytest.approx(0.5)
+
+
+def test_prompt_text_lists_verified_only():
+    text = Catalog([tool()]).prompt_text()
+    assert "flux_keyframe" in text and "- x " in text and "kling_i2v" not in text
+
+
+def test_valid_default_plan_passes():
+    check(plan([scene("a"), scene("b")]))
+
+
+def test_plan_over_60_seconds_rejected():
+    with pytest.raises(PlanInvalid, match="60"):
+        check(plan([scene("a", 40), scene("b", 25)]))
+
+
+def test_longer_than_default_plan_is_allowed():
+    check(plan([scene(str(i), 5.0) for i in range(6)]))
+
+
+def test_reference_placeholder_needs_reference():
+    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$reference"})])])
+    with pytest.raises(PlanInvalid, match="reference"):
+        check(p)
+    check(p, ref=True)
+
+
+def test_sound_guide_placeholder_needs_sound_guide():
+    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$sound_guide"})])])
+    with pytest.raises(PlanInvalid, match="sound"):
+        check(p)
+    check(p, guide=True)
+
+
+def test_voice_needs_line():
+    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$voice"})])])
+    with pytest.raises(PlanInvalid, match="voice"):
+        check(p)
+    check(plan([scene(line="hi", steps=[Step(tool="flux_keyframe", inputs={"v": "$voice"})])]))
+
+
+def test_prev_on_first_step_rejected_but_ok_later():
+    with pytest.raises(PlanInvalid, match="prev"):
+        check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
+    check(plan([scene(steps=[Step(tool="flux_keyframe"), Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
+
+
+def test_unknown_tool_in_plan_rejected():
+    with pytest.raises(PlanInvalid):
+        check(plan([scene(steps=[Step(tool="nope")])]))
+
+
+def test_duplicate_scene_ids_rejected():
+    with pytest.raises(PlanInvalid, match="duplicate"):
+        check(plan([scene("a"), scene("a")]))
+
+
+def test_overlay_pointing_to_unknown_scene_rejected():
+    with pytest.raises(PlanInvalid, match="unknown scene"):
+        check(plan([scene("a")], [Overlay(text="t", scene="zz", start_s=0, end_s=1)]))
+
+
+def test_keyframe_placeholder_out_of_range_rejected():
+    with pytest.raises(PlanInvalid, match="keyframe"):
+        check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"p": "$keyframe:1"})])]))

@@ -119,3 +119,11 @@ class Settings(BaseSettings):
     admin_token: str = ""
     apify_token: str = ""
     publish_posts: bool = False
+
+# Reels production limits.
+REEL_CAP_USD = 5.0
+REEL_PLAN_MAX_USD = 3.5
+REEL_MAX_SECONDS = 60
+REEL_SCENE_ATTEMPTS = 3
+REEL_QA_EST_USD = 0.05
+REEL_RESERVE_USD = 0.20
