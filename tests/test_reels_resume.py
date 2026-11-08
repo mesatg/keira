@@ -4,6 +4,7 @@ import pytest
 from fakes import FakeVoice
 from test_reels_produce import TOOLS, ReelFal, World, _append, make_plan, tool, video_scene
 
+from keira import fal_gateway
 from keira.budget import spent_for
 from keira.config import ENDPOINTS, REEL_CAP_USD, REEL_SCENE_ATTEMPTS
 from keira.fal_gateway import GatewayError, GatewayUnknownOutcome
@@ -252,8 +253,33 @@ def test_issues_go_into_the_prompt_of_regenerated_steps(world):
     w = world(make_plan(video_scene(steps=steps)), verdicts={"s1": [BAD, GOOD]})
     state = w.go()
     assert w.fal.video_prompts() == ["spin", "spin avoid: melted hand"]
-    saved_plan = (w.reel_dir(state) / "plan.json").read_text(encoding="utf-8")
-    assert "spin avoid: melted hand" in saved_plan  # survives a restart
+    assert load_state(w.data_dir, state.id).scene_avoid == {"s1": "avoid: melted hand"}
+
+
+def test_two_rejections_leave_one_avoid_clause(world):
+    steps = [Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0", "prompt": "spin"})]
+    first = SceneVerdict(passed=False, issues=["melted hand"])
+    second = SceneVerdict(passed=False, issues=["warped face"])
+    w = world(make_plan(video_scene(steps=steps)), verdicts={"s1": [first, second, GOOD]})
+    state = w.go()
+    assert state.status == "done", state.error
+    assert w.fal.video_prompts() == ["spin", "spin avoid: melted hand", "spin avoid: warped face"]
+
+
+def test_a_prompt_that_says_avoid_itself_is_left_alone(world):
+    steps = [Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0", "prompt": "spin avoid: logos"})]
+    w = world(make_plan(video_scene(steps=steps)), verdicts={"s1": [BAD, BAD, GOOD]})
+    w.go()
+    assert w.fal.video_prompts()[-1] == "spin avoid: logos avoid: melted hand"
+
+
+def test_avoid_clause_survives_a_stop_and_resume(world):
+    steps = [Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0", "prompt": "spin"})]
+    w = world(make_plan(video_scene(steps=steps)), verdicts={"s1": [BAD, GOOD]})
+    stopped = w.runner.run(saved(w, make_plan(video_scene(steps=steps)), cap=0.62).id)
+    assert stopped.status == "needs_budget"
+    w.runner.resume(stopped.id, cap_usd=9.0)
+    assert w.fal.video_prompts()[-1] == "spin avoid: melted hand"
 
 
 def test_step_without_a_prompt_input_gets_no_suffix(world):
@@ -395,7 +421,7 @@ def test_keyframe_error_is_retried_without_using_up_its_quality_attempts(world):
 
 def test_nsfw_keyframe_is_not_paid_for_again(world):
     w = world()
-    w.fal.keyframe_failures = [GatewayError("nsfw")]
+    w.fal.keyframe_failures = [fal_gateway.NsfwRefused("nsfw")]
     state = w.go()
     assert state.status == "failed" and "nsfw" in state.error and len(w.fal.of("reels_keyframe")) == 1
 
@@ -540,7 +566,7 @@ def test_redo_resets_only_named_scenes_and_keeps_cap(world):
     state = w.runner.run(done.id)
     assert state.status == "done", state.error
     assert [c["extra"]["step"] for c in w.fal.of("reels_video")[videos:]] == ["s2/step/0"]
-    assert w.fal.video_prompts()[-1] == "spin avoid: melted hand less blur"
+    assert w.fal.video_prompts()[-1] == "spin less blur avoid: melted hand"
     assert w.fal.video_prompts()[0] == "spin"
     assert len(w.fal.of("reels_keyframe")) == 2 and len(w.voice.calls) == 1
     assert len(w.montages) == 2 and len(w.final_checks) == 2
@@ -660,3 +686,69 @@ def test_folders_without_a_state_are_ignored_on_startup(world):
     w = world()
     (w.data_dir / "reels" / "references").mkdir(parents=True)
     assert w.runner.resume_unfinished() == []
+
+
+# Fix round 1
+
+
+def test_keyframe_that_cannot_be_moved_into_place_stays_resumable(world):
+    w = world()
+    state = saved(w, done_keyframes=False)
+    blocked = w.reel_dir(state) / "keyframes" / "0_0.png"
+    blocked.mkdir(parents=True)  # the final rename onto a folder raises OSError after the paid render
+    stopped = w.runner.run(state.id)
+    assert stopped.status == "failed" and "s1/keyframe/0" in stopped.error
+    assert stopped.steps["s1/keyframe/0"].status == "submitted"
+    assert w.fal.ops("reels_keyframe") == ["run"]
+    blocked.rmdir()
+    assert w.runner.run(state.id).status == "done"
+    assert w.fal.ops("reels_keyframe") == ["run", "resume"]
+
+
+def test_request_on_a_fallback_no_longer_listed_stays_resumable(world):
+    w = world()
+    state = mid_kling(w, tool_name="backup_i2v")  # TOOLS has no backup_i2v
+    stopped = w.runner.run(state.id)
+    assert stopped.status == "failed" and "s1/step/0" in stopped.error and "backup_i2v" in stopped.error
+    assert stopped.steps["s1/step/0"].status == "submitted" and not w.fal.of("reels_video")
+    stopped.request.extra_tools = backed_up()
+    save_state(w.data_dir, stopped)
+    assert w.runner.run(state.id).status == "done"
+    assert w.fal.ops() == ["resume"]
+
+
+def test_nsfw_result_of_a_resumed_request_is_marked_failed(world):
+    w = world()
+    w.fal.video_result = {"video": {"url": "https://fal/v.mp4"}, "has_nsfw_concepts": [True]}
+    state = w.runner.run(mid_kling(w).id)
+    assert state.status == "failed" and "nsfw" in state.error
+    assert state.steps["s1/step/0"].status == "failed" and w.fal.ops() == ["resume"]
+
+
+def test_definite_failure_of_a_resumed_request_is_marked_failed(world):
+    w = world()
+    w.fal.resume_failures = [GatewayError("fal job failed: x")]
+    w.fal.video_failures = [GatewayError("boom")] * 2
+    state = w.runner.run(mid_kling(w).id)
+    assert state.status == "failed" and state.steps["s1/step/0"].status == "failed"
+    assert w.fal.ops() == ["resume", "run", "run"]
+
+
+@pytest.mark.parametrize("cap", [float("nan"), float("inf")])
+def test_resume_with_a_non_finite_cap_is_refused(world, cap):
+    w = world()
+    state = saved(w, status="needs_budget", cap=2.0)
+    with pytest.raises(ValueError):
+        w.runner.resume(state.id, cap_usd=cap)
+    assert load_state(w.data_dir, state.id).cap_usd == 2.0 and not w.fal.priced_calls
+
+
+def test_redo_note_is_capped_in_the_prompt_only(world):
+    w = world(_two_scene_plan())
+    done = _done_two_scenes(w)
+    note = "n" * 400
+    w.runner.redo(done.id, ["s2"], note)
+    state = w.runner.run(done.id)
+    assert state.status == "done", state.error
+    assert w.fal.video_prompts()[-1] == "spin " + "n" * 300
+    assert state.quality_notes[-1] == note

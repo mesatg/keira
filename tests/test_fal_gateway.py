@@ -115,6 +115,7 @@ def test_run_survives_ledger_write_failure(tmp_path, monkeypatch, capsys):
 
 import fal_client  # noqa: E402
 
+from keira import fal_gateway  # noqa: E402
 from keira.budget import spent_for  # noqa: E402
 from keira.fal_gateway import GatewayUnknownOutcome  # noqa: E402
 
@@ -327,4 +328,59 @@ def test_two_unknown_resumes_charge_once(monkeypatch, tmp_path):
         with pytest.raises(GatewayUnknownOutcome):
             g.resume_priced("reels_video", "e", "req-1", 1.0, extra={"reel_id": "r1"})
     assert len(_charge_rows(tmp_path)) == 1
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)
+
+
+def test_wait_limit_is_thirty_minutes():
+    assert fal_gateway.FAL_WAIT_LIMIT_S == 1800
+
+
+def test_run_priced_gives_subscribe_the_wait_limit(monkeypatch, tmp_path):
+    seen = {}
+
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        seen.update(kw)
+        on_enqueue("req-1")
+        return {"ok": 1}
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    _gw(tmp_path).run_priced("reels_video", "e", {}, 1.0, extra={"reel_id": "r1"})
+    assert seen["client_timeout"] == 1800
+
+
+def test_run_priced_past_the_wait_limit_is_unknown_and_charged_once(monkeypatch, tmp_path):
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        raise TimeoutError("waited too long")
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    monkeypatch.setattr("fal_client.status", lambda ep, rid, **k: fal_client.InProgress(logs=None))
+    with pytest.raises(GatewayUnknownOutcome) as caught:
+        _gw(tmp_path).run_priced("reels_video", "e", {}, 1.0, extra={"reel_id": "r1"})
+    assert caught.value.request_id == "req-1"
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)
+
+
+def test_resume_priced_stops_polling_past_the_wait_limit(monkeypatch, tmp_path):
+    clock = [0.0]
+    polls = []
+
+    def status(ep, rid, **k):
+        polls.append(clock[0])
+        assert len(polls) < 5000, "polling did not stop"
+        return fal_client.InProgress(logs=None)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr("fal_client.status", status)
+    monkeypatch.setattr("keira.fal_gateway.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("keira.fal_gateway.time.sleep", sleep)
+    gateway = _gw(tmp_path)
+    for _ in range(2):
+        clock[0] = 0.0
+        with pytest.raises(GatewayUnknownOutcome) as caught:
+            gateway.resume_priced("reels_video", "e", "req-1", 1.0, extra={"reel_id": "r1"})
+        assert caught.value.request_id == "req-1"
+    assert max(polls) == pytest.approx(1800.0, abs=fal_gateway.POLL_INTERVAL_S)
     assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)

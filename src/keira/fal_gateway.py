@@ -24,7 +24,12 @@ class GatewayUnknownOutcome(GatewayError):
         self.request_id = request_id
 
 
+class NsfwRefused(GatewayError):
+    """fal flagged a finished, paid result as unsafe; the output must not be used."""
+
+
 POLL_INTERVAL_S = 2.0
+FAL_WAIT_LIMIT_S = 1800
 
 
 class FalGateway:
@@ -177,7 +182,7 @@ class FalGateway:
 
         try:
             result = fal_client.subscribe(
-                endpoint, arguments=arguments, with_logs=False, on_enqueue=on_enqueue
+                endpoint, arguments=arguments, with_logs=False, on_enqueue=on_enqueue, client_timeout=FAL_WAIT_LIMIT_S
             )
         except Exception as e:
             if not request_ids:
@@ -190,11 +195,14 @@ class FalGateway:
         self, kind: str, endpoint: str, request_id: str, usd: float, *, extra: dict | None = None
     ) -> dict:
         """Wait for an already submitted request and fetch it; never opens a new request."""
+        deadline = time.monotonic() + FAL_WAIT_LIMIT_S
         try:
             while True:
                 status = fal_client.status(endpoint, request_id)
                 if isinstance(status, fal_client.Completed):
                     break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"not finished after {FAL_WAIT_LIMIT_S}s")
                 time.sleep(POLL_INTERVAL_S)
         except Exception as e:
             raise self._unknown(kind, endpoint, usd, extra, request_id, e) from e

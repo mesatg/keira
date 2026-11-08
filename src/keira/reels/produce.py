@@ -6,6 +6,7 @@ A fal request that was already sent is fetched by its request id, never paid for
 """
 
 import logging
+import math
 import os
 import re
 import secrets
@@ -28,7 +29,7 @@ from keira.config import (
     REEL_RESERVE_USD,
     REEL_SCENE_ATTEMPTS,
 )
-from keira.fal_gateway import GatewayError, GatewayUnknownOutcome
+from keira.fal_gateway import GatewayError, GatewayUnknownOutcome, NsfwRefused
 from keira.lora import LoraInfo
 from keira.reels.catalog import PLACEHOLDER, Catalog, ToolRefused, validate_plan
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Step, StepRecord, ToolEntry
@@ -50,6 +51,7 @@ KEYFRAME_SIZE = "portrait_16_9"
 KEYFRAME_USD = PRICES_USD["lora_render"]
 STEP_TRIES = 3  # per tool: the first try and at most 2 retries
 AVOID_MAX_CHARS = 200
+REDO_NOTE_MAX_CHARS = 300
 UNFINISHED = ("queued", "planning", "producing", "montage", "checking")
 
 
@@ -109,7 +111,7 @@ def _result_output(result: dict) -> tuple[str, str]:
     """The URL of a tool's output and the file suffix to save it under."""
     flags = result.get("has_nsfw_concepts")
     if flags and flags[0]:
-        raise GatewayError("nsfw")
+        raise NsfwRefused("nsfw")
     for field, suffix in _OUTPUTS:
         try:
             value = result["images"][0] if field == "image" else result[field]
@@ -252,6 +254,8 @@ class ReelRunner:
         state = self._stored(reel_id)
         if state.status not in ("needs_budget", "failed"):
             raise ValueError(f"reel {reel_id} is {state.status}, only a stopped reel can be resumed")
+        if not math.isfinite(cap_usd):
+            raise ValueError(f"the cap must be a finite amount, got {cap_usd}")
         spent = spent_for(self.guard.ledger_path, reel_id)
         if cap_usd <= spent:
             raise ValueError(f"a cap of ${cap_usd:.2f} is not above the ${spent:.2f} already spent")
@@ -273,7 +277,7 @@ class ReelRunner:
         if unknown:
             raise ValueError(f"unknown scenes: {', '.join(unknown)}")
         if note:
-            self._add_to_prompts(state, plan, scenes, _prompt_text(note))
+            self._add_to_prompts(state, plan, scenes, _prompt_text(note)[:REDO_NOTE_MAX_CHARS])
             state.quality_notes.append(note)
         for scene_id in scenes:
             self._reset_scene(state, scene_id)
@@ -395,7 +399,9 @@ class ReelRunner:
             # Possibly paid: the record stays submitted so its request id can be fetched instead of paid for again.
             raise _ReelFailed(f"{key}: {str(exc) or type(exc).__name__}") from exc
         except Exception as exc:
-            record.status = "failed"
+            # An error of our own, not of the job, must not turn a request already sent into a new payment.
+            if isinstance(exc, (GatewayError, VoiceError)) or not _awaiting_result(record):
+                record.status = "failed"
             raise _ReelFailed(f"{key}: {str(exc) or type(exc).__name__}") from exc
         record.status = "done"
         save_state(self.data_dir, state)
@@ -416,11 +422,9 @@ class ReelRunner:
         for attempt in attempts[:-1]:
             try:
                 return attempt()
-            except GatewayUnknownOutcome:
+            except (GatewayUnknownOutcome, NsfwRefused):  # possibly paid, or paid and refused: not a technical failure
                 raise
-            except (GatewayError, VoiceError) as exc:
-                if str(exc) == "nsfw":  # a paid result the safety check refused, not a technical failure
-                    raise
+            except (GatewayError, VoiceError):
                 record.status = "failed"
                 save_state(self.data_dir, state)
         return attempts[-1]()
@@ -545,9 +549,11 @@ class ReelRunner:
                 self._scene_check(state, scene, clip)
                 return clip
             except _SceneRejected as rejected:
+                state.scene_avoid.pop(scene.id, None)
                 if rejected.verdict.issues:
-                    avoid = _prompt_text(f"avoid: {'; '.join(rejected.verdict.issues)}")[:AVOID_MAX_CHARS]
-                    self._add_to_prompts(state, plan, [scene.id], avoid)
+                    state.scene_avoid[scene.id] = _prompt_text(
+                        f"avoid: {'; '.join(rejected.verdict.issues)}"
+                    )[:AVOID_MAX_CHARS]
                 self._reset_scene(state, scene.id)
                 save_state(self.data_dir, state)
 
@@ -593,6 +599,9 @@ class ReelRunner:
                     arguments = {
                         name: self._resolve(state, value, part, previous) for name, value in step.args.items()
                     }
+                    avoid = state.scene_avoid.get(scene.id)
+                    if avoid and isinstance(arguments.get("prompt"), str):
+                        arguments["prompt"] = f"{arguments['prompt']} {avoid}"
                     record.attempts += 1
                     record.tool = tool.name
                     return self.fal.run_priced(

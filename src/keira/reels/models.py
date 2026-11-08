@@ -114,5 +114,7 @@ class ReelState(BaseModel):
     request: ReelRequest
     steps: dict[str, StepRecord] = Field(default_factory=dict)
     scene_attempts: dict[str, int] = Field(default_factory=dict)
+    # Kept apart from plan.json so a new rejection replaces the last clause and the plan's own prompt stays untouched.
+    scene_avoid: dict[str, str] = Field(default_factory=dict)
     quality_notes: list[str] = Field(default_factory=list)
     error: str | None = None

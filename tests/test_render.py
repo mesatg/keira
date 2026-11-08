@@ -3,6 +3,7 @@ from datetime import datetime
 import pytest
 from fakes import FakeGateway
 
+from keira import fal_gateway
 from keira.character import Scene, load_character
 from keira.fal_gateway import GatewayError
 from keira.lora import LoraInfo
@@ -43,3 +44,10 @@ def test_render_passes_image_size(tmp_path):
     gw = FakeGateway(results=[{"images": [{"url": "u"}], "has_nsfw_concepts": [False]}])
     render(gw, load_character(), _lora(), SCENE, tmp_path / "x.png", image_size="portrait_16_9")
     assert gw.calls[0][1]["image_size"] == "portrait_16_9"
+
+
+def test_render_nsfw_is_a_dedicated_refusal(tmp_path):
+    gw = FakeGateway(results=[{"images": [{"url": "u"}], "has_nsfw_concepts": [True]}])
+    with pytest.raises(fal_gateway.NsfwRefused) as caught:
+        render(gw, load_character(), _lora(), SCENE, tmp_path / "x.png")
+    assert isinstance(caught.value, GatewayError) and str(caught.value) == "nsfw"

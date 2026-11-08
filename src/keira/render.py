@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from keira.character import Character, Scene, build_prompt
-from keira.fal_gateway import GatewayError
+from keira.fal_gateway import GatewayError, NsfwRefused
 from keira.lora import LoraInfo
 
 
@@ -24,7 +24,7 @@ def render(gateway, character: Character, lora: LoraInfo, scene: Scene, out_path
     except (KeyError, IndexError, TypeError) as e:
         raise GatewayError(f"malformed result: {e!r}: {result!r}") from e
     if nsfw:
-        raise GatewayError("nsfw")
+        raise NsfwRefused("nsfw")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_name(out_path.name + ".part")
     try:
