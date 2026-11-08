@@ -247,3 +247,14 @@ def test_post_edit_length_counts_crossfade_overlap():
 )
 def test_sound_structures_pass_plan_validation(edits):
     check(plan([scene(s) for s in ABC], edits=edits))
+
+
+@pytest.mark.parametrize("sid", ["../up", "a/b", "a\\b", "a:b", "a b", "", "x" * 41, "s1\n"])
+def test_scene_ids_that_are_unsafe_in_file_paths_are_rejected(sid):
+    with pytest.raises(PlanInvalid, match="scene id"):
+        check(plan([scene(sid=sid)]))
+
+
+@pytest.mark.parametrize("sid", ["s1", "Hook_2", "a-b", "x" * 40])
+def test_plain_scene_ids_are_accepted(sid):
+    check(plan([scene(sid=sid)]))

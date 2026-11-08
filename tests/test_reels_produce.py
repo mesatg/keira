@@ -12,7 +12,7 @@ from keira.budget import BudgetGuard
 from keira.character import Scene, load_character
 from keira.config import ENDPOINTS, PRICES_USD, REEL_CAP_USD, REEL_SCENE_ATTEMPTS
 from keira.content import QAResult
-from keira.fal_gateway import GatewayError
+from keira.fal_gateway import GatewayError, GatewayUnknownOutcome
 from keira.lora import LoraInfo
 from keira.reels import produce
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Sound, Step, StepRecord, ToolEntry
@@ -70,8 +70,10 @@ def _append(ledger: Path, row: dict) -> None:
 class ReelFal(FakeGateway):
     """Answers by kind, ledgers like run_priced, and snapshots state.json right after on_submit."""
 
-    def __init__(self, data_dir: Path, ledger: Path, *, fail_video: Exception | None = None, video_result=None):
+    def __init__(self, data_dir: Path, ledger: Path, *, fail_video: Exception | None = None, video_result=None,
+                 fail_download: str | None = None):
         super().__init__()
+        self.fail_download = fail_download
         self.data_dir = data_dir
         self.ledger = ledger
         self.fail_video = fail_video
@@ -82,6 +84,11 @@ class ReelFal(FakeGateway):
     def upload(self, path: Path) -> str:
         self.uploads.append(path)
         return "https://up/" + path.name
+
+    def download(self, url: str, dest: Path) -> Path:
+        if self.fail_download is not None and self.fail_download in dest.name:
+            raise GatewayError("download broke")
+        return super().download(url, dest)
 
     def run_priced(self, kind, endpoint, arguments, usd, *, extra=None, on_submit=None):
         def spy(request_id):
@@ -128,10 +135,13 @@ class ReelClaude(FakeClaude):
 
 class World:
     def __init__(self, tmp_path, monkeypatch, plan, *, claude_usd=0.0, monthly=100.0, keyframe_verdicts=(),
-                 scene_verdict=None, final_verdict=None, load_idea=None, fail_video=None, video_result=None):
+                 scene_verdict=None, final_verdict=None, load_idea=None, fail_video=None, video_result=None,
+                 fail_download=None):
         self.data_dir = tmp_path
         self.ledger = tmp_path / "ledger.jsonl"
-        self.fal = ReelFal(tmp_path, self.ledger, fail_video=fail_video, video_result=video_result)
+        self.fal = ReelFal(
+            tmp_path, self.ledger, fail_video=fail_video, video_result=video_result, fail_download=fail_download
+        )
         self.claude = ReelClaude(plan, self.ledger, usd=claude_usd, keyframe_verdicts=keyframe_verdicts)
         self.voice = FakeVoice(ledger_path=self.ledger)
         self.guard = BudgetGuard(self.ledger, monthly_limit=monthly)
@@ -316,9 +326,9 @@ def test_every_keyframe_is_checked_before_the_first_video(world):
 
 
 def test_stops_before_call_that_would_pass_cap(world):
-    # keyframe 0.035 + video 0.35 + reserve 0.20 = 0.585
+    # planning 0.35 + reserve 0.20 = 0.55 fits; keyframe 0.035 + video 0.35 + reserve 0.20 = 0.585 does not
     w = world()
-    state = w.go(cap=0.5)
+    state = w.go(cap=0.56)
     assert state.status == "needs_budget" and "cap" in state.error
     assert not w.fal.of("reels_video")
     assert state.steps["s1/keyframe/0"].status == "done"
@@ -339,6 +349,22 @@ def test_cap_counts_claude_and_voice_too(world):
     state = w.go(cap=1.0)
     assert state.status == "needs_budget"
     assert len(w.voice.calls) == 1 and not w.fal.of("reels_video")
+
+
+def test_planning_is_gated_at_the_planning_estimate(world):
+    w = world()
+    state = w.go(cap=0.54)  # 0.35 + reserve 0.20 = 0.55
+    assert state.status == "needs_budget" and not w.claude.calls
+
+
+def test_invalid_plan_retry_is_stopped_by_the_cap(world):
+    # first call: 0 + 0.35 + 0.20 fits 0.8; the retry: 0.30 spent + 0.35 + 0.20 = 0.85 does not
+    bad_tool = [Step(tool="no_such_tool", inputs={"image_url": "$keyframe:0"})]
+    w = world(make_plan(video_scene(steps=bad_tool)), claude_usd=0.30)
+    state = w.go(cap=0.8)
+    assert state.status == "needs_budget" and "cap" in state.error
+    assert len(w.claude.calls) == 1
+    assert state.steps["plan"].status == "pending" and state.steps["plan"].attempts == 1
 
 
 def test_monthly_limit_mid_run_stops_before_planning(world):
@@ -396,8 +422,8 @@ def test_refused_unverified_tool_fails_before_spending(world):
     assert w.no_spend()
 
 
-def _saved_plan_state(w, plan, **request) -> ReelState:
-    state = w.runner.start(ReelRequest(brief="b", extra_tools=TOOLS, **request))
+def _saved_plan_state(w, plan, *, cap=REEL_CAP_USD, **request) -> ReelState:
+    state = w.runner.start(ReelRequest(brief="b", extra_tools=TOOLS, **request), cap_usd=cap)
     folder = w.reel_dir(state)
     (folder / "plan.json").write_text(plan.model_dump_json(), encoding="utf-8")
     state.steps["plan"] = StepRecord(key="plan", status="done", output="plan.json")
@@ -467,6 +493,19 @@ def test_unknown_idea_fails_before_spending(world):
     assert w.no_spend()
 
 
+def test_idea_without_analysis_fails_before_spending_even_with_a_brief(world):
+    w = world(load_idea=lambda week, idea_id: (SimpleNamespace(analysis=None), []))
+    state = w.go(brief="a brief too", week="2026-W45", idea_id="idea-1")
+    assert state.status == "failed" and "idea-1" in state.error
+    assert w.no_spend()
+
+
+def test_unknown_idea_fails_before_spending_even_with_a_brief(world):
+    w = world()
+    state = w.go(brief="a brief too", week="2026-W45", idea_id="gone")
+    assert state.status == "failed" and w.no_spend()
+
+
 def test_request_without_idea_or_brief_fails_before_spending(world):
     w = world()
     state = w.go(brief=None)
@@ -482,6 +521,49 @@ def test_failure_names_the_step_and_keeps_the_request_id(world):
     assert state.steps["s1/step/0"].request_id is not None
     assert state.steps["s1/keyframe/0"].status == "done"
     assert load_state(w.data_dir, state.id).status == "failed"
+
+
+def _assert_left_submitted(state, key):
+    assert state.status == "failed" and key in state.error
+    assert state.steps[key].status == "submitted"
+    assert state.steps[key].request_id is not None
+
+
+def test_unknown_outcome_stays_submitted_with_its_request_id(world):
+    w = world(fail_video=GatewayUnknownOutcome("outcome unknown", "req-1"))
+    state = w.go()
+    _assert_left_submitted(state, "s1/step/0")
+    assert "outcome unknown" in state.error
+    _assert_left_submitted(load_state(w.data_dir, state.id), "s1/step/0")
+
+
+def test_failed_clip_download_stays_submitted_with_its_request_id(world):
+    w = world(fail_download=".mp4")
+    state = w.go()
+    _assert_left_submitted(state, "s1/step/0")
+    assert "download broke" in state.error
+    assert state.steps["s1/step/0"].output is None
+
+
+def test_failed_keyframe_download_stays_submitted_with_its_request_id(world):
+    w = world(fail_download=".png")
+    state = w.go()
+    _assert_left_submitted(state, "s1/keyframe/0")
+    assert not w.fal.of("reels_video")
+
+
+def test_nsfw_flagged_tool_output_is_refused_and_not_saved(world):
+    w = world(video_result={"video": {"url": "https://fal/v.mp4"}, "has_nsfw_concepts": [True]})
+    state = w.go()
+    assert state.status == "failed" and "s1/step/0" in state.error and "nsfw" in state.error
+    assert state.steps["s1/step/0"].status == "failed"
+    assert not (w.reel_dir(state) / "clips").exists()
+
+
+@pytest.mark.parametrize("flags", [[False], [], None])
+def test_tool_output_without_an_nsfw_flag_is_saved(world, flags):
+    w = world(video_result={"video": {"url": "https://fal/v.mp4"}, "has_nsfw_concepts": flags})
+    assert w.go().status == "done"
 
 
 def test_failure_without_a_message_still_says_what_happened(world):
@@ -513,7 +595,7 @@ def test_failed_final_check_keeps_the_video(world):
 
 def test_rerun_skips_done_steps_and_pays_only_for_the_rest(world):
     w = world()
-    stopped = w.go(cap=0.5)
+    stopped = w.go(cap=0.56)
     assert stopped.status == "needs_budget"
     stopped.cap_usd = 5.0
     save_state(w.data_dir, stopped)
@@ -524,9 +606,9 @@ def test_rerun_skips_done_steps_and_pays_only_for_the_rest(world):
 
 
 def test_rendered_keyframe_is_not_paid_again_after_a_stop_before_its_check(world):
-    # plan gate 0.25 fits; render gate 0.035 + 0.20 fits; QA gate 0.035 + 0.05 + 0.20 = 0.285 does not
+    # render gate 0.035 + 0.20 fits; QA gate 0.035 + 0.05 + 0.20 = 0.285 does not
     w = world()
-    stopped = w.go(cap=0.27)
+    stopped = w.runner.run(_saved_plan_state(w, make_plan(), cap=0.27).id)
     assert stopped.status == "needs_budget" and w.fal.kinds() == ["reels_keyframe"]
     stopped.cap_usd = 5.0
     save_state(w.data_dir, stopped)

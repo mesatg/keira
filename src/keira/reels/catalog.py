@@ -6,6 +6,7 @@ from keira.reels.montage import MontageError, validate_structure
 
 
 MAX_KEYFRAMES = 2
+_SCENE_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")  # scene ids end up in file paths
 
 
 class ToolRefused(Exception):
@@ -85,6 +86,9 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
     if total > REEL_MAX_SECONDS:
         raise PlanInvalid(f"plan is {total}s, over the {REEL_MAX_SECONDS}s limit")
     ids = [s.id for s in plan.scenes]
+    for sid in ids:
+        if not _SCENE_ID.fullmatch(sid):
+            raise PlanInvalid(f"scene id must be 1-40 letters, digits, _ or -: {sid!r}")
     if len(set(ids)) != len(ids):
         raise PlanInvalid("duplicate scene ids")
     known = set(ids)

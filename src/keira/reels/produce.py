@@ -15,8 +15,16 @@ from pathlib import Path
 
 from keira.budget import BudgetGuard, spent_for
 from keira.character import Character, Scene
-from keira.config import ENDPOINTS, PRICES_USD, REEL_CAP_USD, REEL_QA_EST_USD, REEL_RESERVE_USD, REEL_SCENE_ATTEMPTS
-from keira.fal_gateway import GatewayError
+from keira.config import (
+    ENDPOINTS,
+    PRICES_USD,
+    REEL_CAP_USD,
+    REEL_PLAN_EST_USD,
+    REEL_QA_EST_USD,
+    REEL_RESERVE_USD,
+    REEL_SCENE_ATTEMPTS,
+)
+from keira.fal_gateway import GatewayError, GatewayUnknownOutcome
 from keira.lora import LoraInfo
 from keira.reels.catalog import PLACEHOLDER, Catalog, validate_plan
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Step, StepRecord
@@ -32,7 +40,6 @@ _REEL_ID = re.compile(r"r\d{8}-[0-9a-f]{6}")
 _OUTPUTS = (("video", ".mp4"), ("image", ".png"), ("audio", ".mp3"))
 KEYFRAME_SIZE = "portrait_16_9"
 KEYFRAME_USD = PRICES_USD["lora_render"]
-PLANNING_EST_USD = REEL_QA_EST_USD  # the planner's estimate books planning at the same price as one check
 
 
 class BudgetStop(Exception):
@@ -45,6 +52,10 @@ class RefusedByBudget(Exception):
 
 class _ReelFailed(Exception):
     pass
+
+
+class _ResultNotSaved(Exception):
+    """A paid call succeeded but its output did not reach the disk. Not a GatewayError, so render() cannot relabel it."""
 
 
 def _today() -> date:
@@ -77,6 +88,9 @@ def load_state(data_dir: Path, reel_id: str) -> ReelState | None:
 
 def _result_output(result: dict) -> tuple[str, str]:
     """The URL of a tool's output and the file suffix to save it under."""
+    flags = result.get("has_nsfw_concepts")
+    if flags and flags[0]:
+        raise GatewayError("nsfw")
     for field, suffix in _OUTPUTS:
         try:
             value = result["images"][0] if field == "image" else result[field]
@@ -105,7 +119,22 @@ class _KeyframeGateway:
         )
 
     def download(self, url: str, dest: Path) -> Path:
-        return self._fal.download(url, dest)
+        try:
+            return self._fal.download(url, dest)
+        except (GatewayError, OSError) as exc:
+            raise _ResultNotSaved(str(exc)) from exc
+
+
+class _GatedPlanClaude:
+    """Runs a budget check before each planning call, so a retry inside write_plan is gated too."""
+
+    def __init__(self, claude, before_call: Callable[[], None]):
+        self._claude = claude
+        self._before_call = before_call
+
+    def parse(self, kind: str, **kwargs):
+        self._before_call()
+        return self._claude.parse(kind, **kwargs)
 
 
 @dataclass
@@ -218,7 +247,9 @@ class ReelRunner:
             idea, frames = self.load_idea(request.week, request.idea_id)
             if idea is None:
                 raise _ReelFailed(f"idea not found: {request.week}/{request.idea_id}")
-        if not (request.brief or "").strip() and (idea is None or idea.analysis is None):
+            if idea.analysis is None:
+                raise _ReelFailed(f"idea has no analysis yet: {request.week}/{request.idea_id}")
+        if idea is None and not (request.brief or "").strip():
             raise _ReelFailed("a reel needs an analysed trend idea or a brief")
         return idea, frames
 
@@ -269,6 +300,9 @@ class ReelRunner:
             yield record
         except BudgetStop:
             raise
+        except (GatewayUnknownOutcome, _ResultNotSaved) as exc:
+            # Possibly paid: the record stays submitted so its request id can be fetched instead of paid for again.
+            raise _ReelFailed(f"{key}: {str(exc) or type(exc).__name__}") from exc
         except Exception as exc:
             record.status = "failed"
             raise _ReelFailed(f"{key}: {str(exc) or type(exc).__name__}") from exc
@@ -301,10 +335,13 @@ class ReelRunner:
         idea, frames = self._resolve_idea(state.request)
         self._set_status(state, "planning")
         with self._step(state, key) as record:
-            self._gate(state, PLANNING_EST_USD, "reels_plan")
-            record.attempts += 1
+            def before_call() -> None:
+                self._gate(state, REEL_PLAN_EST_USD, "reels_plan")
+                record.attempts += 1
+
             plan = write_plan(
-                state.request, idea=idea, frames=frames, catalog=catalog, claude=self.claude, reel_id=state.id,
+                state.request, idea=idea, frames=frames, catalog=catalog,
+                claude=_GatedPlanClaude(self.claude, before_call), reel_id=state.id,
                 weather_text=la_forecast(_today()),
             )
             target = self._dir(state) / "plan.json"
@@ -392,11 +429,13 @@ class ReelRunner:
         return dest
 
     def _download(self, url: str, dest: Path) -> None:
-        dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")
         try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
             self.fal.download(url, tmp)
             tmp.replace(dest)
+        except (GatewayError, OSError) as exc:
+            raise _ResultNotSaved(str(exc)) from exc
         finally:
             tmp.unlink(missing_ok=True)
 
