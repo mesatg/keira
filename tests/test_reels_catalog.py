@@ -255,3 +255,67 @@ def test_scene_ids_that_are_unsafe_in_file_paths_are_rejected(sid):
 @pytest.mark.parametrize("sid", ["s1", "Hook_2", "a-b", "x" * 40])
 def test_plain_scene_ids_are_accepted(sid):
     check(plan([scene(sid=sid)]))
+
+
+# What a tool needs before it can be trusted with money
+
+
+@pytest.mark.parametrize("update", [{"endpoint": ""}, {"usd": 0.0}, {"usd": -1.0}, {"usd": float("nan")}])
+def test_get_refuses_a_verified_tool_without_endpoint_or_price(update):
+    with pytest.raises(ToolRefused):
+        Catalog([tool().model_copy(update=update)]).get("x")
+
+
+@pytest.mark.parametrize("name", ["flux_keyframe", "kling_i2v", "elevenlabs_tts"])
+def test_extra_tool_cannot_reuse_a_base_name(name):
+    with pytest.raises(ToolRefused, match=name):
+        Catalog([tool(name)])
+
+
+def test_prompt_text_leaves_out_a_tool_that_cannot_run():
+    assert "- x " not in Catalog([tool().model_copy(update={"endpoint": ""})]).prompt_text()
+
+
+def _strict():
+    return tool("t", "per_second", 0.07).model_copy(
+        update={"required_inputs": ["image", "duration"], "allowed_durations": ["5", "10"]}
+    )
+
+
+def _plan_with(inputs):
+    return plan([scene(steps=[Step(tool="t", inputs=inputs)])])
+
+
+def test_step_missing_a_required_input_is_invalid():
+    with pytest.raises(PlanInvalid, match="image"):
+        validate_plan(_plan_with({"duration": "5"}), Catalog([_strict()]), has_reference=False, has_sound_guide=False)
+
+
+@pytest.mark.parametrize("duration", ["7", 5, "5.0"])
+def test_step_with_a_duration_the_tool_does_not_offer_is_invalid(duration):
+    with pytest.raises(PlanInvalid, match="duration"):
+        validate_plan(
+            _plan_with({"image": "x", "duration": duration}), Catalog([_strict()]),
+            has_reference=False, has_sound_guide=False,
+        )
+
+
+def test_step_with_required_inputs_and_an_allowed_duration_is_valid():
+    validate_plan(
+        _plan_with({"image": "x", "duration": "10"}), Catalog([_strict()]), has_reference=False, has_sound_guide=False
+    )
+
+
+def test_kling_fixes_audio_off_and_requires_a_real_duration():
+    kling = Catalog().get("kling_i2v")
+    assert kling.fixed_inputs == {"generate_audio": False} and kling.allowed_durations == ["5", "10"]
+    assert set(kling.required_inputs) == {"prompt", "start_image_url", "duration"}
+
+
+def test_paid_fal_tools_declare_their_required_inputs_and_motion_limits():
+    catalog = Catalog()
+    assert set(catalog.get("motion_transfer").required_inputs) == {"image_url", "video_url", "character_orientation"}
+    assert catalog.get("motion_transfer").reference_limits == {
+        "character_orientation=image": 10.0, "character_orientation=video": 30.0,
+    }
+    assert set(catalog.get("lipsync").required_inputs) == {"video_url", "audio_url"}

@@ -96,6 +96,9 @@ def world(tmp_path, monkeypatch):
     return build
 
 
+pytestmark = pytest.mark.usefixtures("only_keyframe_in_base")
+
+
 def saved(w, plan=None, *, tools=TOOLS, cap=REEL_CAP_USD, status="producing", done_keyframes=True) -> ReelState:
     """A reel that was interrupted after planning and, by default, after its keyframes."""
     plan = plan or make_plan()

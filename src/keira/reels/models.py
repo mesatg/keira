@@ -14,6 +14,11 @@ class ToolEntry(BaseModel):
     verified_on: str = ""
     input_note: str = ""
     fallback: str | None = None
+    fixed_inputs: dict[str, str | int | float | bool] = Field(default_factory=dict)  # sent always, over the plan
+    required_inputs: list[str] = Field(default_factory=list)
+    allowed_durations: list[str] = Field(default_factory=list)  # set only on a tool that bills by a duration input
+    # The longest reference video per "input=value" of the step, e.g. "character_orientation=image".
+    reference_limits: dict[str, float] = Field(default_factory=dict)
 
 
 class StepInput(BaseModel):

@@ -7,7 +7,15 @@ from typing import get_args
 import pytest
 
 from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound
-from keira.reels.montage import MontageError, build_commands, probe, run_montage, validate_structure
+from keira.reels.montage import (
+    MontageError,
+    build_commands,
+    media_seconds,
+    probe,
+    run_montage,
+    trim_media,
+    validate_structure,
+)
 
 OUT = Path("out/final.mp4")
 CLIPS = {"s1": Path("clips/s1.mp4"), "s2": Path("clips/s2.mp4"), "s3": Path("clips/s3.mp4")}
@@ -655,3 +663,44 @@ def test_real_ffmpeg_end_to_end(tmp_path):
     assert info["fps"] == pytest.approx(30, abs=0.5)
     assert info["has_audio"] is True
     assert info["duration"] > 2
+
+
+def test_trim_media_cuts_to_the_seconds_and_replaces_the_target(tmp_path):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        Path(argv[-1]).write_bytes(b"cut")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    target = tmp_path / "out.mp4"
+    assert trim_media(tmp_path / "in.mp4", target, 4.5, run=run) == target
+    assert target.read_bytes() == b"cut" and list(tmp_path.iterdir()) == [target]
+    argv = seen[0]
+    assert argv[argv.index("-t") + 1] == "4.500" and "libx264" in argv
+
+
+def test_trim_media_of_a_sound_keeps_audio_only(tmp_path):
+    def run(argv, **kwargs):
+        assert "-vn" in argv and "libx264" not in argv
+        Path(argv[-1]).write_bytes(b"cut")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    trim_media(tmp_path / "in.mp3", tmp_path / "out.m4a", 3.0, run=run)
+
+
+def test_trim_media_failure_leaves_no_file(tmp_path):
+    def run(argv, **kwargs):
+        Path(argv[-1]).write_bytes(b"half")
+        return subprocess.CompletedProcess(argv, 1, "", "bad")
+
+    with pytest.raises(MontageError):
+        trim_media(tmp_path / "in.mp4", tmp_path / "out.mp4", 3.0, run=run)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_media_seconds_reads_an_audio_only_file():
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"format": {"duration": "7.5"}}), "")
+
+    assert media_seconds(Path("voice.mp3"), run=run) == 7.5

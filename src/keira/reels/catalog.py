@@ -1,3 +1,4 @@
+import math
 import re
 
 from keira.config import ENDPOINTS, PRICES_USD, REEL_MAX_SECONDS
@@ -37,10 +38,12 @@ BASE_TOOLS: list[ToolEntry] = [
         verified_on="2026-11-08",
         input_note=(
             "Image to video. Inputs: prompt (required), start_image_url (required), end_image_url (optional last "
-            'frame), negative_prompt (optional), duration (the string "5" or "10", default "5"), generate_audio. '
-            "Always send generate_audio false: this price is for silent video, and fal bills $0.14/s when it is "
-            "left out because it defaults to true."
+            'frame), negative_prompt (optional), duration (required, the string "5" or "10"). Do not send '
+            "generate_audio: it is always set to false, because this price is for silent video."
         ),
+        fixed_inputs={"generate_audio": False},
+        required_inputs=["prompt", "start_image_url", "duration"],
+        allowed_durations=["5", "10"],
     ),
     ToolEntry(
         name="motion_transfer",
@@ -52,8 +55,10 @@ BASE_TOOLS: list[ToolEntry] = [
         input_note=(
             "Transfers the motion of a reference video onto a keyframe. Inputs: image_url (required), video_url "
             '(required), character_orientation (required, "video" for a reference up to 30s or "image" up to 10s), '
-            "prompt (optional), keep_original_sound (optional). The clip is as long as the reference video."
+            "prompt (optional), keep_original_sound (optional). The reference is cut to the scene's length first."
         ),
+        required_inputs=["image_url", "video_url", "character_orientation"],
+        reference_limits={"character_orientation=image": 10.0, "character_orientation=video": 30.0},
     ),
     ToolEntry(
         name="lipsync",
@@ -67,6 +72,7 @@ BASE_TOOLS: list[ToolEntry] = [
             "(optional: cut_off, loop, bounce, silence or remap; default cut_off). Leave model out: this price is "
             "for the default lipsync-2."
         ),
+        required_inputs=["video_url", "audio_url"],
     ),
     ToolEntry(
         name="elevenlabs_tts",
@@ -86,10 +92,16 @@ BASE_TOOLS: list[ToolEntry] = [
 PLACEHOLDER = re.compile(r"\$(?:keyframe:(\d+)|(keyframe)\b|(prev)|(voice)|(reference)|(sound_guide))")
 
 
+def _priced(tool: ToolEntry) -> bool:
+    return bool(tool.endpoint) and 0 < tool.usd < math.inf
+
+
 class Catalog:
     def __init__(self, extra: list[ToolEntry] | None = None):
         self._tools: dict[str, ToolEntry] = {t.name: t for t in BASE_TOOLS}
         for t in extra or []:
+            if any(t.name == base.name for base in BASE_TOOLS):
+                raise ToolRefused(f"extra tool cannot reuse a base tool's name: {t.name}")
             self._tools[t.name] = t
 
     def get(self, name: str) -> ToolEntry:
@@ -98,6 +110,8 @@ class Catalog:
             raise ToolRefused(f"unknown tool: {name}")
         if not tool.verified_on:
             raise ToolRefused(f"tool not verified: {name}")
+        if not _priced(tool):
+            raise ToolRefused(f"tool has no endpoint or price: {name}")
         return tool
 
     def cost(self, tool: str, *, seconds: float = 0.0, chars: int = 0) -> float:
@@ -111,7 +125,7 @@ class Catalog:
     def prompt_text(self) -> str:
         lines = []
         for t in self._tools.values():
-            if not t.verified_on:
+            if not t.verified_on or not _priced(t):
                 continue
             line = f"- {t.name} ({t.unit}, ${t.usd}) {t.input_note}".rstrip()
             if t.fallback:
@@ -157,11 +171,12 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
             raise PlanInvalid(f"scene {scene.id}: no steps and no keyframes")
         for i, step in enumerate(scene.steps):
             try:
-                catalog.get(step.tool)
+                tool = catalog.get(step.tool)
             except ToolRefused as exc:
                 raise PlanInvalid(f"scene {scene.id}: {exc}") from exc
             if not step.inputs:
                 raise PlanInvalid(f"scene {scene.id}: step {step.tool} has no inputs")
+            _check_step_inputs(step, tool, scene)
             for value in step.args.values():
                 if isinstance(value, str):
                     _check_placeholders(value, scene, i, has_reference, has_sound_guide)
@@ -169,6 +184,17 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
         validate_structure(plan)
     except MontageError as exc:
         raise PlanInvalid(str(exc)) from exc
+
+
+def _check_step_inputs(step, tool: ToolEntry, scene) -> None:
+    """A step the tool would bill differently from what is booked is refused before anything is paid for."""
+    missing = [name for name in tool.required_inputs if name not in step.args]
+    if missing:
+        raise PlanInvalid(f"scene {scene.id}: step {step.tool} is missing required inputs: {', '.join(missing)}")
+    if tool.allowed_durations and step.args.get("duration") not in tool.allowed_durations:
+        raise PlanInvalid(
+            f"scene {scene.id}: step {step.tool} needs duration as one of {', '.join(tool.allowed_durations)}"
+        )
 
 
 def _check_placeholders(value, scene, step_index, has_reference, has_sound_guide) -> None:

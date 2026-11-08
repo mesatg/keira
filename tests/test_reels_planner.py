@@ -16,6 +16,9 @@ from keira.trends.models import AudioNote, ProductionNote, TrendAnalysis, TrendI
 KEYFRAME_USD = PRICES_USD["lora_render"]
 
 
+pytestmark = pytest.mark.usefixtures("only_keyframe_in_base")
+
+
 def tool(name, unit="per_second", usd=0.07, verified="2026-11-08", provider="fal"):
     return ToolEntry(
         name=name, endpoint=f"fal-ai/{name}", provider=provider, unit=unit, usd=usd, verified_on=verified,
@@ -299,7 +302,7 @@ def test_line_without_a_verified_voice_tool_is_an_invalid_plan():
     voiced = plan(scene(line="hi"))
     silent = plan()
     fake = FakeClaude([voiced, silent])
-    assert run(fake, cat=Catalog([tool("kling_i2v"), tool("elevenlabs_tts", verified="")])) is silent
+    assert run(fake, cat=Catalog([tool("kling_i2v")])) is silent
     assert "elevenlabs_tts" in text_of(fake.calls[1])
 
 
@@ -461,3 +464,11 @@ def test_plan_in_the_wire_shape_gives_the_expected_args():
         "image_url": "$keyframe:0", "prompt": "she spins", "duration": 5, "loop": False,
     }
     assert estimate_plan(parsed, catalog()) == pytest.approx(KEYFRAME_USD + 0.35 + qa(1, 1))
+
+
+def test_system_prompt_asks_for_required_inputs_with_the_real_kling_field():
+    fake = FakeClaude([plan()])
+    run(fake)
+    system = fake.calls[0]["system"] if isinstance(fake.calls[0]["system"], str) else str(fake.calls[0]["system"])
+    assert "each required input, and optional ones you use" in system
+    assert 'name "start_image_url"' in system and 'name "image_url"' not in system

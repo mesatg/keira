@@ -168,9 +168,25 @@ def test_produce_rejects_a_cap_that_is_not_positive(world, cap):
     assert post_produce(world, brief="b", cap_usd=cap).status_code == 422
 
 
+def test_produce_refuses_a_cap_above_the_default(world):
+    assert post_produce(world, brief="b", cap_usd=5.01).status_code == 400
+    assert world.runner.runs == []
+
+
+def test_status_redacts_the_query_of_https_sources(world):
+    request = ReelRequest(
+        brief="b", reference_video="https://x.example/a.mp4?token=s3cret", sound_guide="https://x.example/b.mp3?sig=s3cret"
+    )
+    state = stored(world, request=request)
+    response = world.client.get(f"/admin/reels/{state.id}", headers=ADMIN)
+    body = response.json()
+    assert "s3cret" not in response.text
+    assert body["request"]["reference_video"] == "https://x.example/a.mp4"
+
+
 @pytest.mark.parametrize("field", ["reference_video", "sound_guide"])
 @pytest.mark.parametrize(
-    "value", ["../secret.mp4", "a/b.mp4", "a\\b.mp4", "..", "http://x.example/a.mp4", "C:evil.mp4", "missing.mp4", "https://"]
+    "value", ["../secret.mp4", "a/b.mp4", "a\\b.mp4", "..", "http://x.example/a.mp4", "C:evil.mp4", "missing.mp4", "https://", "https://[bad/a.mp4", "a" * 5000]
 )
 def test_produce_rejects_unsafe_reference(world, field, value):
     assert post_produce(world, brief="b", **{field: value}).status_code == 400
@@ -217,15 +233,32 @@ def test_video_404_until_done(world):
     url = f"/admin/reels/{state.id}/video"
     assert world.client.get(url, headers=ADMIN).status_code == 404
     (world.data_dir / "reels" / state.id / "final.mp4").write_bytes(b"movie")
+    assert world.client.get(url, headers=ADMIN).status_code == 404  # on disk, but its final check has not run
+    state.status = "done"
+    save_state(world.data_dir, state)
     response = world.client.get(url, headers=ADMIN)
     assert response.status_code == 200 and response.content == b"movie"
     assert response.headers["content-type"] == "video/mp4"
 
 
 def test_video_of_a_reel_that_failed_its_final_check_is_served(world):
-    state = stored(world, status="failed", error="failed the check")
+    steps = {"final_qa": StepRecord(key="final_qa", status="failed")}
+    state = stored(world, status="failed", error="failed the check", steps=steps)
     (world.data_dir / "reels" / state.id / "final.mp4").write_bytes(b"movie")
     assert world.client.get(f"/admin/reels/{state.id}/video", headers=ADMIN).status_code == 200
+
+
+def test_video_of_a_reel_that_failed_elsewhere_is_not_served(world):
+    steps = {"final_qa": StepRecord(key="final_qa", status="done"), "a/qa": StepRecord(key="a/qa", status="failed")}
+    state = stored(world, status="failed", error="scene failed", steps=steps)
+    (world.data_dir / "reels" / state.id / "final.mp4").write_bytes(b"movie")
+    assert world.client.get(f"/admin/reels/{state.id}/video", headers=ADMIN).status_code == 404
+
+
+def test_video_of_a_reel_with_a_failure_and_no_final_check_is_not_served(world):
+    state = stored(world, status="failed", error="scene failed")
+    (world.data_dir / "reels" / state.id / "final.mp4").write_bytes(b"movie")
+    assert world.client.get(f"/admin/reels/{state.id}/video", headers=ADMIN).status_code == 404
 
 
 @pytest.mark.parametrize("reel_id", ["..%5C..%5Csecret", "%2e%2e", "r2026-abc", "r20261108-ABC123", "r20261108-abc1234"])
@@ -486,7 +519,7 @@ def test_every_verified_tool_has_an_endpoint_and_a_price():
 def test_paid_tools_are_verified_with_their_input_fields():
     tools = {t.name: t for t in BASE_TOOLS}
     assert tools["kling_i2v"].verified_on == "2026-11-08" and "start_image_url" in tools["kling_i2v"].input_note
-    assert "generate_audio" in tools["kling_i2v"].input_note
+    assert tools["kling_i2v"].fixed_inputs == {"generate_audio": False}
     assert "video_url" in tools["motion_transfer"].input_note and "image_url" in tools["motion_transfer"].input_note
     assert "audio_url" in tools["lipsync"].input_note
     assert tools["elevenlabs_tts"].unit == "per_1k_chars"

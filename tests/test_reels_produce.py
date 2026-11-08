@@ -15,6 +15,7 @@ from keira.content import QAResult
 from keira.fal_gateway import GatewayError, GatewayUnknownOutcome
 from keira.lora import LoraInfo
 from keira.reels import produce
+from keira.reels.montage import MontageError
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Sound, Step, StepRecord, ToolEntry
 from keira.reels.produce import RefusedByBudget, ReelRunner, load_state, save_state
 from keira.reels.quality import SceneVerdict
@@ -26,6 +27,8 @@ VIDEO_USD_PER_S = 0.07
 def tool(name, unit="per_second", usd=VIDEO_USD_PER_S, verified="2026-11-08", provider="fal"):
     return ToolEntry(name=name, endpoint=f"fal-ai/{name}", provider=provider, unit=unit, usd=usd, verified_on=verified)
 
+
+pytestmark = pytest.mark.usefixtures("only_keyframe_in_base")
 
 TOOLS = [
     tool("kling_i2v"),
@@ -184,6 +187,23 @@ class World:
         monkeypatch.setattr(produce, "run_montage", run_montage)
         monkeypatch.setattr(produce, "la_forecast", lambda d: "sunny, 18-27 C")
 
+        self.media_lengths: dict[str, float] = {}  # seconds of the media in a folder of the reel
+        self.media_error: Exception | None = None
+        self.trims: list[dict] = []
+
+        def media_seconds(path):
+            if self.media_error is not None:
+                raise self.media_error
+            return self.media_lengths.get(path.parent.name, 1.0)
+
+        def trim_media(source, target, seconds):
+            self.trims.append({"source": source, "target": target, "seconds": seconds})
+            target.write_bytes(source.read_bytes())
+            return target
+
+        monkeypatch.setattr(produce, "media_seconds", media_seconds)
+        monkeypatch.setattr(produce, "trim_media", trim_media)
+
         def tracking_load_idea(week, idea_id):
             self.idea_calls.append((week, idea_id))
             return self._load_idea(week, idea_id)
@@ -282,16 +302,20 @@ def test_placeholders_resolve_to_uploaded_urls(world, tmp_path):
         "audio_url": "https://up/" + name("s1/voice"),
         "duration": 3,
     }
-    assert third == {"video_url": "https://stock.example/dance.mp4", "audio_url": "https://up/guide.mp3"}
+    reference, guide = w.trims
+    assert third == {"video_url": "https://up/" + reference["target"].name, "audio_url": "https://up/" + guide["target"].name}
+    assert guide["source"] == guides / "guide.mp3" and reference["target"].suffix == ".mp4"
+    assert guide["target"].suffix == ".m4a" and reference["seconds"] == guide["seconds"] == 5.0
 
 
 def test_per_second_price_uses_numeric_duration_then_scene_length(world):
     steps = [
-        Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0", "duration": 3}),
+        Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0", "duration": "3"}),
         Step(tool="kling_i2v", inputs={"image_url": "$prev", "duration": "long"}),
     ]
     w = world(make_plan(video_scene(dur=5.0, steps=steps)))
-    w.go()
+    timed = tool("kling_i2v").model_copy(update={"allowed_durations": ["3", "long"]})
+    w.go(extra_tools=[timed, *TOOLS[1:]])
     assert [c["usd"] for c in w.fal.of("reels_video")] == pytest.approx([0.21, 0.35])
 
 
@@ -450,10 +474,7 @@ def test_saved_plan_with_refused_tool_fails_before_spending(world):
     assert w.no_spend()
 
 
-def test_line_without_a_verified_voice_tool_fails_before_spending(world, monkeypatch):
-    from keira.reels import catalog
-
-    monkeypatch.setattr(catalog, "BASE_TOOLS", [t for t in catalog.BASE_TOOLS if t.name != "elevenlabs_tts"])
+def test_line_without_a_verified_voice_tool_fails_before_spending(world):
     w = world()
     state = w.runner.start(ReelRequest(brief="b", extra_tools=[tool("kling_i2v")]))
     folder = w.reel_dir(state)
@@ -674,3 +695,84 @@ def test_no_whatsapp_dependency():
     source = Path(produce.__file__).read_text(encoding="utf-8")
     assert "whatsapp" not in source.lower()
     assert all(node.arg != "wa" for node in ast.walk(ast.parse(source)) if isinstance(node, ast.arg))
+
+
+# Booking what the tool will really bill
+
+
+def motion_tool(**update):
+    return tool("motion_transfer").model_copy(update=update)
+
+
+MOTION_STEP = Step(tool="motion_transfer", inputs={"image_url": "$keyframe:0", "video_url": "$reference"})
+LIPSYNC_STEP = Step(tool="lipsync", inputs={"video_url": "$prev", "audio_url": "$voice"})
+KLING_STEP = Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0"})
+LIPSYNC_STEP_FIRST = Step(tool="lipsync", inputs={"video_url": "$keyframe:0", "audio_url": "$voice"})
+
+
+def test_fixed_inputs_are_merged_last_and_override_the_plan(world):
+    step = Step(tool="kling_i2v", inputs={"image_url": "$keyframe:0", "generate_audio": True})
+    w = world(make_plan(video_scene(steps=[step])))
+    fixed = tool("kling_i2v").model_copy(update={"fixed_inputs": {"generate_audio": False}})
+    state = w.go(extra_tools=[fixed, *TOOLS[1:]])
+    assert state.status == "done", state.error
+    assert w.fal.of("reels_video")[0]["arguments"]["generate_audio"] is False
+
+
+def test_long_reference_is_trimmed_and_booked_at_scene_length(world):
+    w = world(make_plan(video_scene(dur=4.0, steps=[MOTION_STEP])))
+    state = w.go(extra_tools=[motion_tool(), *TOOLS], reference_video="https://stock.example/long.mp4")
+    assert state.status == "done", state.error
+    (trim,) = w.trims
+    assert trim["seconds"] == 4.0 and trim["target"].parent.name == "work"
+    (call,) = w.fal.of("reels_video")
+    assert call["usd"] == pytest.approx(0.28) and call["arguments"]["video_url"] == "https://up/" + trim["target"].name
+    assert not trim["source"].exists()  # the downloaded original does not stay around
+
+
+def test_reference_trim_keeps_the_limit_of_the_tool(world):
+    step = Step(tool="motion_transfer", inputs={
+        "image_url": "$keyframe:0", "video_url": "$reference", "character_orientation": "image",
+    })
+    w = world(make_plan(video_scene(dur=12.0, steps=[step])))
+    limited = motion_tool(reference_limits={"character_orientation=image": 10.0, "character_orientation=video": 30.0})
+    state = w.go(extra_tools=[limited, *TOOLS], reference_video="https://stock.example/long.mp4")
+    assert state.status == "done", state.error
+    assert w.trims[0]["seconds"] == 10.0
+    assert w.fal.of("reels_video")[0]["usd"] == pytest.approx(0.84)  # still the scene's length
+
+
+def test_lipsync_with_a_voice_longer_than_the_scene_books_the_voice(world):
+    w = world(make_plan(video_scene(dur=3.0, line="hello", steps=[KLING_STEP, LIPSYNC_STEP])))
+    w.media_lengths["voice"] = 8.0
+    state = w.go()
+    assert state.status == "done", state.error
+    assert w.fal.of("reels_video")[1]["usd"] == pytest.approx(0.56)
+
+
+def test_booking_past_the_cap_stops_before_spending(world):
+    w = world(make_plan(video_scene(dur=3.0, line="hello", steps=[LIPSYNC_STEP_FIRST])))
+    w.media_lengths["voice"] = 60.0
+    state = w.go(cap=2.0)
+    assert state.status == "needs_budget" and w.fal.of("reels_video") == []
+
+
+def test_probe_failure_is_a_failed_step_before_spending(world):
+    w = world(make_plan(video_scene(line="hello", steps=[LIPSYNC_STEP_FIRST])))
+    w.media_error = MontageError("ffprobe failed")
+    state = w.go()
+    assert state.status == "failed" and "ffprobe failed" in state.error
+    assert state.steps["s1/step/0"].status == "failed" and w.fal.of("reels_video") == []
+
+
+def test_extra_tool_reusing_a_base_name_fails_before_spending(world):
+    w = world()
+    state = w.go(extra_tools=[*TOOLS, tool("flux_keyframe")])
+    assert state.status == "failed" and "flux_keyframe" in state.error and w.no_spend()
+
+
+@pytest.mark.parametrize("update", [{"endpoint": ""}, {"usd": 0.0}])
+def test_extra_tool_without_endpoint_or_price_fails_before_spending(world, update):
+    w = world()
+    state = w.go(extra_tools=[tool("kling_i2v").model_copy(update=update), *TOOLS[1:]])
+    assert state.status == "failed" and "kling_i2v" in state.error and w.no_spend()

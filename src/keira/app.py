@@ -68,11 +68,19 @@ class _RedoBody(BaseModel):
 
 def _source_allowed(data_dir: Path, value: str) -> bool:
     """A reference or sound guide is an https URL or the plain name of a file in reels/references."""
-    if value.startswith("https://"):
-        return bool(urlsplit(value).hostname)
-    if not value or ".." in value or any(c in value for c in "/\\:\0"):
+    try:
+        if value.startswith("https://"):
+            return bool(urlsplit(value).hostname)
+        if not value or ".." in value or any(c in value for c in "/\\:\0"):
+            return False
+        return (Path(data_dir) / "reels" / "references" / value).is_file()
+    except (ValueError, OSError):  # a malformed URL, or a name too long for the file system
         return False
-    return (Path(data_dir) / "reels" / "references" / value).is_file()
+
+
+def _without_query(source: str | None) -> str | None:
+    """A signed URL's query is a credential, so it does not leave through a status response."""
+    return source.split("?", 1)[0] if source and source.startswith("https://") else source
 
 
 def _checked(action: Callable[[], object]) -> None:
@@ -361,6 +369,8 @@ def create_app(
     @app.post("/admin/reels/produce", dependencies=[Depends(require_admin)])
     def admin_reels_produce(payload: _ProduceBody, background: BackgroundTasks) -> dict:
         reel_runner = runner()
+        if payload.cap_usd > REEL_CAP_USD:  # only a resume after a stop may raise a reel's cap
+            raise HTTPException(status_code=400, detail=f"cap_usd cannot be above {REEL_CAP_USD:g}")
         if (payload.idea_id and not payload.week) or not (payload.idea_id or (payload.brief or "").strip()):
             raise HTTPException(status_code=400, detail="a reel needs idea_id with week, or a brief")
         for source in (payload.reference_video, payload.sound_guide):
@@ -390,13 +400,17 @@ def create_app(
         state = stored_reel(reel_id)
         ledger = Path(settings.data_dir) / "ledger.jsonl"
         view = state.model_dump(exclude={"steps": {"__all__": {"request_id"}}})
+        for field in ("reference_video", "sound_guide"):
+            view["request"][field] = _without_query(view["request"][field])
         return {**view, "spent_usd": round(spent_for(ledger, state.id), 4)}
 
     @app.get("/admin/reels/{reel_id}/video", dependencies=[Depends(require_admin)])
     def admin_reels_video(reel_id: str) -> FileResponse:
         state = stored_reel(reel_id)
+        final_check = state.steps.get("final_qa")
+        failed_final_check = state.status == "failed" and final_check is not None and final_check.status == "failed"
         path = Path(settings.data_dir) / "reels" / state.id / "final.mp4"
-        if not path.is_file():
+        if not (state.status == "done" or failed_final_check) or not path.is_file():
             raise HTTPException(status_code=404)
         return FileResponse(path, media_type="video/mp4")
 

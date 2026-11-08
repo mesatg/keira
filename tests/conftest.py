@@ -32,3 +32,11 @@ def _trend_limit_for_tests(monkeypatch):
 
     monkeypatch.setattr(config, "TREND_WEEKLY_LIMIT_USD", 5.0)
     monkeypatch.setattr(scan, "TREND_WEEKLY_LIMIT_USD", 5.0)
+
+
+@pytest.fixture
+def only_keyframe_in_base(monkeypatch):
+    """Leaves the base catalog with flux only, so a test can bring its own kling_i2v, lipsync and voice tools."""
+    from keira.reels import catalog
+
+    monkeypatch.setattr(catalog, "BASE_TOOLS", [t for t in catalog.BASE_TOOLS if t.name == "flux_keyframe"])

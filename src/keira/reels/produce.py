@@ -33,7 +33,7 @@ from keira.fal_gateway import GatewayError, GatewayUnknownOutcome, NsfwRefused
 from keira.lora import LoraInfo
 from keira.reels.catalog import PLACEHOLDER, Catalog, ToolRefused, validate_plan
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Step, StepRecord, ToolEntry
-from keira.reels.montage import run_montage
+from keira.reels.montage import STILL_SUFFIXES, media_seconds, run_montage, trim_media
 from keira.reels.planner import KEYFRAME_TOOL, VOICE_TOOL, step_seconds, write_plan
 from keira.reels.quality import SceneVerdict, check_final, check_keyframe, check_scene
 from keira.reels.voice import VoiceError
@@ -128,6 +128,19 @@ def _issues(verdict) -> str:
 def _awaiting_result(record: StepRecord) -> bool:
     """A request of this step was sent and its result never reached the disk: the money is already committed."""
     return record.status == "submitted" and record.request_id is not None and record.output is None
+
+
+def _placeholders(step: Step) -> set[str]:
+    return {m.group(0) for value in step.args.values() if isinstance(value, str) for m in PLACEHOLDER.finditer(value)}
+
+
+def _reference_limit(tool: ToolEntry, args: dict) -> float:
+    """The longest reference this tool takes for these inputs, from the catalog's "input=value" limits."""
+    limits = (
+        limit for key, limit in tool.reference_limits.items()
+        if str(args.get(key.partition("=")[0])) == key.partition("=")[2]
+    )
+    return min(limits, default=math.inf)
 
 
 def _prompt_text(text: str) -> str:
@@ -597,16 +610,19 @@ class ReelRunner:
         extra = {"reel_id": state.id, "step": key}
         with self._step(state, key) as record:
             def attempt(tool: ToolEntry) -> Path:
-                cost = catalog.cost(tool.name, seconds=step_seconds(step, scene), chars=len(scene.line or ""))
+                sources = self._step_sources(state, part, index, step, tool)
+                seconds = self._billed_seconds(step, part, tool, previous, sources)
+                cost = catalog.cost(tool.name, seconds=seconds, chars=len(scene.line or ""))
 
                 def run() -> dict:
                     self._gate(state, cost, "reels_video")
                     arguments = {
-                        name: self._resolve(state, value, part, previous) for name, value in step.args.items()
+                        name: self._resolve(value, part, previous, sources) for name, value in step.args.items()
                     }
                     avoid = state.scene_avoid.get(scene.id)
                     if avoid and isinstance(arguments.get("prompt"), str):
                         arguments["prompt"] = f"{arguments['prompt']} {avoid}"
+                    arguments.update(tool.fixed_inputs)
                     record.attempts += 1
                     record.tool = tool.name
                     return self.fal.run_priced(
@@ -649,7 +665,52 @@ class ReelRunner:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _resolve(self, state: ReelState, value, part: _Parts, previous: Path | None):
+    def _step_sources(
+        self, state: ReelState, part: _Parts, index: int, step: Step, tool: ToolEntry
+    ) -> dict[str, Path]:
+        """The owner's reference and sound guide of this step, cut to the scene so a tool cannot bill for more."""
+        used = _placeholders(step)
+        wanted = (
+            ("reference", state.request.reference_video, ".mp4"),
+            ("sound_guide", state.request.sound_guide, ".m4a"),
+        )
+        seconds = min(part.scene.duration_s, _reference_limit(tool, step.args))
+        return {
+            f"${name}": self._trimmed_source(state, f"{name}_{part.number}_{index}_{seconds:g}s{suffix}", value, seconds)
+            for name, value, suffix in wanted
+            if f"${name}" in used
+        }
+
+    def _trimmed_source(self, state: ReelState, file_name: str, value: str, seconds: float) -> Path:
+        target = self._dir(state) / "work" / file_name
+        if target.is_file():  # a retry or a restart reuses the cut, so the booked length stays the same
+            return target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not value.startswith("https://"):
+            return trim_media(self._reference_file(value), target, seconds)
+        original = target.with_name(target.name + ".download")
+        try:
+            self.fal.download(value, original)
+            return trim_media(original, target, seconds)
+        finally:
+            original.unlink(missing_ok=True)
+
+    def _billed_seconds(
+        self, step: Step, part: _Parts, tool: ToolEntry, previous: Path | None, sources: dict[str, Path]
+    ) -> float:
+        """What the tool will bill for. One without a duration input bills by its longest input, so that is booked."""
+        planned = step_seconds(step, part.scene)
+        if tool.unit != "per_second" or tool.allowed_durations:
+            return planned
+        used = _placeholders(step)
+        media = list(sources.values())
+        if "$voice" in used:
+            media.append(part.voice)
+        if "$prev" in used and previous.suffix.lower() not in STILL_SUFFIXES:
+            media.append(previous)
+        return max([part.scene.duration_s, planned, *(media_seconds(path) for path in media)])
+
+    def _resolve(self, value, part: _Parts, previous: Path | None, sources: dict[str, Path]):
         if not isinstance(value, str):
             return value
 
@@ -661,12 +722,9 @@ class ReelRunner:
                 return self.fal.upload(previous)
             if voice:
                 return self.fal.upload(part.voice)
-            return self._source(state.request.reference_video if reference else state.request.sound_guide)
+            return self.fal.upload(sources["$reference" if reference else "$sound_guide"])
 
         return PLACEHOLDER.sub(url_for, value)
-
-    def _source(self, value: str) -> str:
-        return value if value.startswith("https://") else self.fal.upload(self._reference_file(value))
 
     def _scene_check(self, state: ReelState, scene: PlannedScene, clip: Path) -> None:
         key = f"{scene.id}/qa"

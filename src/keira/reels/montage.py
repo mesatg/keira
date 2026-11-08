@@ -482,12 +482,29 @@ def probe(path: Path, *, run=subprocess.run) -> dict:
         raise MontageError(f"could not read ffprobe output for {path.name}: {exc!r}") from exc
 
 
-def _voice_seconds(path: Path, run) -> float:
+def media_seconds(path: Path, *, run=subprocess.run) -> float:
+    """The length of a video or audio file; probe() cannot be used for audio because it needs a video stream."""
     data = _ffprobe(path, run)
     try:
         return float(data["format"]["duration"])
     except (ValueError, KeyError, TypeError) as exc:
         raise MontageError(f"could not read the length of {path.name}: {exc!r}") from exc
+
+
+def trim_media(source: Path, target: Path, seconds: float, *, run=subprocess.run) -> Path:
+    """Writes the first seconds of source to target, re-encoded so the cut is exact; .m4a keeps the sound only."""
+    codec = ["-vn", "-c:a", "aac", "-b:a", "192k"] if target.suffix == ".m4a" else ENCODE
+    part = target.with_name(f"{target.stem}.part{target.suffix}")
+    argv = ["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source), "-t", _num(seconds)]
+    try:
+        _call([*argv, *codec, str(part)], run, COMMAND_TIMEOUT_S)
+        part.replace(target)
+    except OSError as exc:
+        raise MontageError(f"could not write the trimmed file: {exc}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+    return target
 
 
 def run_montage(
@@ -503,7 +520,7 @@ def run_montage(
     validate_structure(plan)  # a bad plan fails before any ffmpeg or ffprobe call
     part = _part_path(out)
     try:
-        voice_seconds = {s.id: _voice_seconds(voice[s.id], run) for s in plan.scenes if s.id in voice}
+        voice_seconds = {s.id: media_seconds(voice[s.id], run=run) for s in plan.scenes if s.id in voice}
         commands = build_commands(plan, clips, voice, workdir, out, voice_seconds=voice_seconds)
         out.parent.mkdir(parents=True, exist_ok=True)
         for argv in commands:
