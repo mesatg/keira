@@ -37,7 +37,7 @@ BASE_TOOLS: list[ToolEntry] = [
               input_note="Text to speech."),
 ]
 
-_PLACEHOLDER = re.compile(r"\$(?:keyframe:(\d+)|(keyframe)\b|(prev)|(voice)|(reference)|(sound_guide))")
+PLACEHOLDER = re.compile(r"\$(?:keyframe:(\d+)|(keyframe)\b|(prev)|(voice)|(reference)|(sound_guide))")
 
 
 class Catalog:
@@ -123,7 +123,7 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
 
 
 def _check_placeholders(value, scene, step_index, has_reference, has_sound_guide) -> None:
-    for m in _PLACEHOLDER.finditer(value):
+    for m in PLACEHOLDER.finditer(value):
         index, bare_keyframe, prev, voice, reference, guide = m.groups()
         if bare_keyframe or index is not None:
             if index is None or int(index) >= len(scene.keyframes):

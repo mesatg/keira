@@ -120,7 +120,7 @@ def _request_text(
     return "\n".join(lines)
 
 
-def _step_seconds(step: Step, scene: PlannedScene) -> float:
+def step_seconds(step: Step, scene: PlannedScene) -> float:
     value = step.args.get("duration")
     if value is None or isinstance(value, bool):
         return scene.duration_s
@@ -137,7 +137,7 @@ def estimate_plan(plan: ReelPlan, catalog: Catalog) -> float:
     for scene in plan.scenes:
         line_chars = len(scene.line or "")
         for step in scene.steps:
-            total += catalog.cost(step.tool, seconds=_step_seconds(step, scene), chars=line_chars)
+            total += catalog.cost(step.tool, seconds=step_seconds(step, scene), chars=line_chars)
         if scene.line:
             total += catalog.cost(VOICE_TOOL, chars=line_chars)
     claude_calls = keyframes + len(plan.scenes) + 2  # one check per keyframe and scene, the final check, planning

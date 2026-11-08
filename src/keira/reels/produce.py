@@ -1,0 +1,454 @@
+"""Runs one reel from request to finished MP4.
+
+State is written after every step, and the per-video budget is checked before every paid call.
+A step whose record is done is never run again, so run() can be called again on the same reel.
+"""
+
+import os
+import re
+import secrets
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+from keira.budget import BudgetGuard, spent_for
+from keira.character import Character, Scene
+from keira.config import ENDPOINTS, PRICES_USD, REEL_CAP_USD, REEL_QA_EST_USD, REEL_RESERVE_USD, REEL_SCENE_ATTEMPTS
+from keira.fal_gateway import GatewayError
+from keira.lora import LoraInfo
+from keira.reels.catalog import PLACEHOLDER, Catalog, validate_plan
+from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Step, StepRecord
+from keira.reels.montage import run_montage
+from keira.reels.planner import KEYFRAME_TOOL, VOICE_TOOL, step_seconds, write_plan
+from keira.reels.quality import SceneVerdict, check_final, check_keyframe, check_scene
+from keira.render import render
+from keira.schedule import LA
+from keira.trends.models import TrendIdea
+from keira.weather import la_forecast
+
+_REEL_ID = re.compile(r"r\d{8}-[0-9a-f]{6}")
+_OUTPUTS = (("video", ".mp4"), ("image", ".png"), ("audio", ".mp3"))
+KEYFRAME_SIZE = "portrait_16_9"
+KEYFRAME_USD = PRICES_USD["lora_render"]
+PLANNING_EST_USD = REEL_QA_EST_USD  # the planner's estimate books planning at the same price as one check
+
+
+class BudgetStop(Exception):
+    """The next paid call would pass the video's cap or the month's limit."""
+
+
+class RefusedByBudget(Exception):
+    """The month has less left than this video's cap, so the reel is not started."""
+
+
+class _ReelFailed(Exception):
+    pass
+
+
+def _today() -> date:
+    return datetime.now(LA).date()
+
+
+def _reel_dir(data_dir: Path, reel_id: str) -> Path:
+    return Path(data_dir) / "reels" / reel_id
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def save_state(data_dir: Path, state: ReelState) -> None:
+    _write_atomic(_reel_dir(data_dir, state.id) / "state.json", state.model_dump_json(indent=2))
+
+
+def load_state(data_dir: Path, reel_id: str) -> ReelState | None:
+    if not _REEL_ID.fullmatch(reel_id):
+        return None
+    path = _reel_dir(data_dir, reel_id) / "state.json"
+    if not path.exists():
+        return None
+    return ReelState.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _result_output(result: dict) -> tuple[str, str]:
+    """The URL of a tool's output and the file suffix to save it under."""
+    for field, suffix in _OUTPUTS:
+        try:
+            value = result["images"][0] if field == "image" else result[field]
+            return value["url"], suffix
+        except (KeyError, IndexError, TypeError):
+            continue
+    raise GatewayError(f"no output url in the result (fields: {sorted(result)})")
+
+
+def _issues(verdict) -> str:
+    return "; ".join(verdict.issues) or "no issue given"
+
+
+class _KeyframeGateway:
+    """Lets render() stay as it is while its paid call is booked as a reel keyframe."""
+
+    def __init__(self, fal, extra: dict, on_submit: Callable[[str], None]):
+        self._fal = fal
+        self._extra = extra
+        self._on_submit = on_submit
+
+    def run(self, kind: str, arguments: dict) -> dict:
+        return self._fal.run_priced(
+            "reels_keyframe", ENDPOINTS[kind], arguments, PRICES_USD[kind],
+            extra=self._extra, on_submit=self._on_submit,
+        )
+
+    def download(self, url: str, dest: Path) -> Path:
+        return self._fal.download(url, dest)
+
+
+@dataclass
+class _Parts:
+    """What one scene's tool steps can point at."""
+
+    number: int
+    scene: PlannedScene
+    keyframes: list[Path]
+    voice: Path | None = None
+
+
+class ReelRunner:
+    def __init__(
+        self,
+        data_dir: Path,
+        fal,
+        claude,
+        voice,
+        guard: BudgetGuard,
+        lora: LoraInfo,
+        character: Character,
+        reference: Path,
+        load_idea: Callable[[str, str], tuple[TrendIdea | None, list[Path]]],
+    ):
+        self.data_dir = Path(data_dir)
+        self.fal = fal
+        self.claude = claude
+        self.voice = voice
+        self.guard = guard
+        self.lora = lora
+        self.character = character
+        self.reference = Path(reference)
+        self.load_idea = load_idea
+
+    def start(self, request: ReelRequest, *, cap_usd: float = REEL_CAP_USD) -> ReelState:
+        today = _today()
+        remaining = self.guard.monthly_limit - self.guard.month_spend(today)
+        if remaining < cap_usd:
+            raise RefusedByBudget(f"${remaining:.2f} left this month, below the ${cap_usd:.2f} cap of this reel")
+        state = ReelState(
+            id=f"r{today:%Y%m%d}-{secrets.token_hex(3)}", status="queued", cap_usd=cap_usd, request=request
+        )
+        save_state(self.data_dir, state)
+        return state
+
+    def run(self, reel_id: str) -> ReelState:
+        state = load_state(self.data_dir, reel_id)
+        if state is None:
+            raise ValueError(f"unknown reel: {reel_id}")
+        if state.status == "done":
+            return state
+        state.error = None
+        try:
+            self._produce(state)
+        except BudgetStop as exc:
+            state.status = "needs_budget"
+            state.error = str(exc)
+        except Exception as exc:  # the job boundary: whatever went wrong must end up in the saved state
+            state.status = "failed"
+            state.error = str(exc) or type(exc).__name__
+        save_state(self.data_dir, state)
+        return state
+
+    # The flow
+
+    def _produce(self, state: ReelState) -> None:
+        catalog = Catalog(state.request.extra_tools)
+        self._check_inputs(state.request, catalog)
+        plan = self._plan(state, catalog)
+        self._check_plan(state.request, plan, catalog)
+        self._set_status(state, "producing")
+        # All keyframes come first: a keyframe that cannot pass must stop the reel before any video is paid for.
+        parts = [
+            _Parts(n, scene, [self._keyframe(state, n, scene, i, kf) for i, kf in enumerate(scene.keyframes)])
+            for n, scene in enumerate(plan.scenes)
+        ]
+        clips: dict[str, Path] = {}
+        voices: dict[str, Path] = {}
+        for part in parts:
+            if part.scene.line:
+                part.voice = voices[part.scene.id] = self._voice(state, part, catalog)
+            clips[part.scene.id] = self._scene_clip(state, part, catalog)
+            self._scene_check(state, part.scene, clips[part.scene.id])
+        video = self._montage(state, plan, clips, voices)
+        self._final_check(state, plan, video)
+        state.status = "done"
+
+    def _check_inputs(self, request: ReelRequest, catalog: Catalog) -> None:
+        for tool in request.extra_tools:
+            catalog.get(tool.name)
+        catalog.get(KEYFRAME_TOOL)
+        for value in (request.reference_video, request.sound_guide):
+            if value and not value.startswith("https://"):
+                self._reference_file(value)
+        if not self.reference.is_file():
+            raise _ReelFailed(f"reference photo not found: {self.reference}")
+
+    def _reference_file(self, name: str) -> Path:
+        path = self.data_dir / "reels" / "references" / name
+        if Path(name).name != name or "\\" in name or not path.is_file():
+            raise _ReelFailed(f"reference file not found under reels/references: {name}")
+        return path
+
+    def _resolve_idea(self, request: ReelRequest) -> tuple[TrendIdea | None, list[Path]]:
+        idea, frames = None, []
+        if request.idea_id:
+            if not request.week:
+                raise _ReelFailed(f"idea {request.idea_id} was requested without a week")
+            idea, frames = self.load_idea(request.week, request.idea_id)
+            if idea is None:
+                raise _ReelFailed(f"idea not found: {request.week}/{request.idea_id}")
+        if not (request.brief or "").strip() and (idea is None or idea.analysis is None):
+            raise _ReelFailed("a reel needs an analysed trend idea or a brief")
+        return idea, frames
+
+    def _check_plan(self, request: ReelRequest, plan: ReelPlan, catalog: Catalog) -> None:
+        validate_plan(
+            plan, catalog, has_reference=bool(request.reference_video), has_sound_guide=bool(request.sound_guide)
+        )
+        for scene in plan.scenes:
+            if scene.line:
+                catalog.get(VOICE_TOOL)
+            for step in scene.steps:
+                if catalog.get(step.tool).provider != "fal":
+                    raise _ReelFailed(f"scene {scene.id}: {step.tool} cannot run as a step")
+
+    # Shared helpers
+
+    def _dir(self, state: ReelState) -> Path:
+        return _reel_dir(self.data_dir, state.id)
+
+    def _set_status(self, state: ReelState, status: str) -> None:
+        state.status = status
+        save_state(self.data_dir, state)
+
+    def _gate(self, state: ReelState, next_cost: float, kind: str) -> None:
+        spent = spent_for(self.guard.ledger_path, state.id)
+        if spent + next_cost + REEL_RESERVE_USD > state.cap_usd:
+            raise BudgetStop(
+                f"spent ${spent:.2f}, next {kind} ${next_cost:.2f} and reserve ${REEL_RESERVE_USD:.2f} "
+                f"would pass the ${state.cap_usd:.2f} cap"
+            )
+        if not self.guard.can_spend(_today(), next_cost, kind):
+            raise BudgetStop(f"next {kind} ${next_cost:.2f} is refused by the monthly budget")
+
+    def _is_done(self, state: ReelState, key: str) -> bool:
+        record = state.steps.get(key)
+        return record is not None and record.status == "done"
+
+    def _done(self, state: ReelState, key: str) -> Path | None:
+        """The saved output of a finished step, None while the step still has to run."""
+        if not self._is_done(state, key):
+            return None
+        return self._dir(state) / state.steps[key].output
+
+    @contextmanager
+    def _step(self, state: ReelState, key: str) -> Iterator[StepRecord]:
+        record = state.steps.setdefault(key, StepRecord(key=key, status="pending"))
+        try:
+            yield record
+        except BudgetStop:
+            raise
+        except Exception as exc:
+            record.status = "failed"
+            raise _ReelFailed(f"{key}: {str(exc) or type(exc).__name__}") from exc
+        record.status = "done"
+        save_state(self.data_dir, state)
+
+    def _set_output(self, state: ReelState, record: StepRecord, path: Path) -> None:
+        record.output = path.relative_to(self._dir(state)).as_posix()
+
+    def _on_submit(self, state: ReelState, record: StepRecord) -> Callable[[str], None]:
+        def mark(request_id: str) -> None:
+            record.status = "submitted"
+            record.request_id = request_id
+            save_state(self.data_dir, state)
+
+        return mark
+
+    def _require_pass(self, state: ReelState, key: str, verdict: SceneVerdict) -> None:
+        if not verdict.passed:
+            state.quality_notes.append(f"{key}: {_issues(verdict)}")
+            raise _ReelFailed(f"failed the check: {_issues(verdict)}")
+
+    # The steps
+
+    def _plan(self, state: ReelState, catalog: Catalog) -> ReelPlan:
+        key = "plan"
+        path = self._done(state, key)
+        if path is not None:
+            return ReelPlan.model_validate_json(path.read_text(encoding="utf-8"))
+        idea, frames = self._resolve_idea(state.request)
+        self._set_status(state, "planning")
+        with self._step(state, key) as record:
+            self._gate(state, PLANNING_EST_USD, "reels_plan")
+            record.attempts += 1
+            plan = write_plan(
+                state.request, idea=idea, frames=frames, catalog=catalog, claude=self.claude, reel_id=state.id,
+                weather_text=la_forecast(_today()),
+            )
+            target = self._dir(state) / "plan.json"
+            _write_atomic(target, plan.model_dump_json(indent=2))
+            self._set_output(state, record, target)
+        return plan
+
+    def _keyframe(self, state: ReelState, number: int, scene: PlannedScene, index: int, keyframe: Scene) -> Path:
+        key = f"{scene.id}/keyframe/{index}"
+        done = self._done(state, key)
+        if done is not None:
+            return done
+        dest = self._dir(state) / "keyframes" / f"{number}_{index}.png"
+        with self._step(state, key) as record:
+            while True:
+                if record.output is None:  # an earlier stop may have left a paid render still to be checked
+                    self._render_keyframe(state, key, record, keyframe, dest)
+                self._gate(state, REEL_QA_EST_USD, "reels_qa")
+                verdict = check_keyframe(self.claude, self.reference, dest, keyframe, reel_id=state.id)
+                if verdict.passed:
+                    return dest
+                state.quality_notes.append(f"{key}: {_issues(verdict)}")
+                record.output = None
+                save_state(self.data_dir, state)
+
+    def _render_keyframe(self, state: ReelState, key: str, record: StepRecord, keyframe: Scene, dest: Path) -> None:
+        if record.attempts >= REEL_SCENE_ATTEMPTS:
+            raise _ReelFailed(f"failed the check {record.attempts} times")
+        self._gate(state, KEYFRAME_USD, "reels_keyframe")
+        record.attempts += 1
+        gateway = _KeyframeGateway(
+            self.fal, {"reel_id": state.id, "step": key}, self._on_submit(state, record)
+        )
+        render(gateway, self.character, self.lora, keyframe, dest, image_size=KEYFRAME_SIZE)
+        record.status = "pending"  # paid and on disk, not yet checked
+        self._set_output(state, record, dest)
+        save_state(self.data_dir, state)
+
+    def _voice(self, state: ReelState, part: _Parts, catalog: Catalog) -> Path:
+        key = f"{part.scene.id}/voice"
+        done = self._done(state, key)
+        if done is not None:
+            return done
+        line = part.scene.line
+        with self._step(state, key) as record:
+            cost = catalog.cost(VOICE_TOOL, chars=len(line))
+            self._gate(state, cost, "reels_voice")
+            record.attempts += 1
+            dest = self._dir(state) / "voice" / f"{part.number}.mp3"
+            self.voice.speak(line, dest, usd=cost, extra={"reel_id": state.id, "step": key})
+            self._set_output(state, record, dest)
+        return dest
+
+    def _scene_clip(self, state: ReelState, part: _Parts, catalog: Catalog) -> Path:
+        if not part.scene.steps:
+            return part.keyframes[0]
+        previous = None
+        for index, step in enumerate(part.scene.steps):
+            previous = self._tool_step(state, part, index, step, catalog, previous)
+        return previous
+
+    def _tool_step(
+        self, state: ReelState, part: _Parts, index: int, step: Step, catalog: Catalog, previous: Path | None
+    ) -> Path:
+        key = f"{part.scene.id}/step/{index}"
+        done = self._done(state, key)
+        if done is not None:
+            return done
+        scene = part.scene
+        with self._step(state, key) as record:
+            cost = catalog.cost(step.tool, seconds=step_seconds(step, scene), chars=len(scene.line or ""))
+            self._gate(state, cost, "reels_video")
+            arguments = {
+                name: self._resolve(state, value, part, previous) for name, value in step.args.items()
+            }
+            record.attempts += 1
+            result = self.fal.run_priced(
+                "reels_video", catalog.get(step.tool).endpoint, arguments, cost,
+                extra={"reel_id": state.id, "step": key}, on_submit=self._on_submit(state, record),
+            )
+            url, suffix = _result_output(result)
+            dest = self._dir(state) / "clips" / f"{part.number}_step_{index}{suffix}"
+            self._download(url, dest)
+            self._set_output(state, record, dest)
+        return dest
+
+    def _download(self, url: str, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        try:
+            self.fal.download(url, tmp)
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _resolve(self, state: ReelState, value, part: _Parts, previous: Path | None):
+        if not isinstance(value, str):
+            return value
+
+        def url_for(match: re.Match) -> str:
+            index, _, prev, voice, reference, guide = match.groups()
+            if index is not None:
+                return self.fal.upload(part.keyframes[int(index)])
+            if prev:
+                return self.fal.upload(previous)
+            if voice:
+                return self.fal.upload(part.voice)
+            return self._source(state.request.reference_video if reference else state.request.sound_guide)
+
+        return PLACEHOLDER.sub(url_for, value)
+
+    def _source(self, value: str) -> str:
+        return value if value.startswith("https://") else self.fal.upload(self._reference_file(value))
+
+    def _scene_check(self, state: ReelState, scene: PlannedScene, clip: Path) -> None:
+        key = f"{scene.id}/qa"
+        if self._is_done(state, key):
+            return
+        with self._step(state, key) as record:
+            if scene.steps:  # a stills-only scene is passed without a paid call
+                self._gate(state, REEL_QA_EST_USD, "reels_qa")
+            record.attempts += 1
+            verdict = check_scene(self.claude, self.reference, clip, scene, self._dir(state) / "work", reel_id=state.id)
+            self._require_pass(state, key, verdict)
+
+    def _montage(self, state: ReelState, plan: ReelPlan, clips: dict[str, Path], voices: dict[str, Path]) -> Path:
+        key = "montage"
+        done = self._done(state, key)
+        if done is not None:
+            return done
+        self._set_status(state, "montage")
+        out = self._dir(state) / "final.mp4"
+        with self._step(state, key) as record:
+            record.attempts += 1
+            run_montage(plan, clips, voices, self._dir(state) / "work", out)
+            self._set_output(state, record, out)
+        return out
+
+    def _final_check(self, state: ReelState, plan: ReelPlan, video: Path) -> None:
+        if self._is_done(state, "final_qa"):
+            return
+        self._set_status(state, "checking")
+        with self._step(state, "final_qa") as record:
+            self._gate(state, REEL_QA_EST_USD, "reels_qa")
+            record.attempts += 1
+            verdict = check_final(self.claude, self.reference, video, plan, self._dir(state) / "work", reel_id=state.id)
+            self._require_pass(state, "final_qa", verdict)
