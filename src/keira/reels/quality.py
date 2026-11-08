@@ -129,8 +129,8 @@ def _technical_issues(video: Path, plan: ReelPlan, run) -> list[str]:
         issues.append("video has no duration")
     elif facts["duration"] > REEL_MAX_SECONDS + LENGTH_TOLERANCE_S:
         issues.append(f"video is too long: {facts['duration']:.1f}s")
-    if plan.sound.mode != "none" and not facts["has_audio"]:
-        issues.append("voiced plan but the video has no audio track")
+    if any(s.line for s in plan.scenes) and not facts["has_audio"]:
+        issues.append("the plan has spoken lines but the video has no audio track")
     return issues
 
 

@@ -22,9 +22,12 @@ def _planned(visible=True) -> PlannedScene:
     return PlannedScene(id="s1", goal="she flips a pancake", duration_s=5, keyframes=[_scene(visible)], steps=[])
 
 
-def _plan(speech=False) -> ReelPlan:
-    return ReelPlan(concept="pancake morning", trend_mechanic="flip", sound=Sound(mode="speech" if speech else "none"),
-                    scenes=[_planned()])
+def _plan(speech=False, mode=None) -> ReelPlan:
+    scene = _planned()
+    if speech:
+        scene.line = "good morning"
+    return ReelPlan(concept="pancake morning", trend_mechanic="flip",
+                    sound=Sound(mode=mode or ("speech" if speech else "none")), scenes=[scene])
 
 
 def _files(tmp_path: Path):
@@ -57,7 +60,7 @@ class FakeRun:
             if "-show_streams" in argv:
                 return subprocess.CompletedProcess(argv, 0, self.probe_out, "")
             return subprocess.CompletedProcess(argv, 0, "10.0\n", "")
-        if any("blackdetect" in a for a in argv):
+        if "-an" in argv:
             return subprocess.CompletedProcess(argv, 0, "", self.black_stderr)
         if self.fail_frames:
             return subprocess.CompletedProcess(argv, 1, "", "boom")
@@ -200,3 +203,51 @@ def test_ledger_kind_and_reel_id(tmp_path):
     check_final(claude, ref, clip, _plan(), tmp_path / "w2", reel_id="r9", run=FakeRun())
     assert [c["kind"] for c in claude.calls] == ["reels_qa"] * 3
     assert [c["extra"] for c in claude.calls] == [{"reel_id": "r9"}] * 3
+
+
+def test_final_trend_sound_without_lines_needs_no_audio(tmp_path):
+    ref, clip = _files(tmp_path)
+    claude = FakeClaude([_ok()])
+    verdict = check_final(claude, ref, clip, _plan(mode="trend_sound"), tmp_path / "w", reel_id="r1", run=FakeRun())
+    assert verdict.passed
+    assert len(claude.calls) == 1
+
+
+def test_final_blackdetect_failure_is_a_failed_verdict(tmp_path):
+    ref, clip = _files(tmp_path)
+    claude = FakeClaude([])
+
+    def failing(argv, **kw):
+        if "-an" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "boom")
+        return FakeRun()(argv, **kw)
+
+    verdict = check_final(claude, ref, clip, _plan(), tmp_path / "w", reel_id="r1", run=failing)
+    assert not verdict.passed and "black" in verdict.issues[0]
+    assert claude.calls == []
+
+
+def test_final_blackdetect_timeout_is_a_failed_verdict(tmp_path):
+    ref, clip = _files(tmp_path)
+    claude = FakeClaude([])
+
+    def slow(argv, **kw):
+        if "-an" in argv:
+            raise subprocess.TimeoutExpired(argv, 120)
+        return FakeRun()(argv, **kw)
+
+    verdict = check_final(claude, ref, clip, _plan(), tmp_path / "w", reel_id="r1", run=slow)
+    assert not verdict.passed and "black" in verdict.issues[0]
+    assert claude.calls == []
+
+
+def test_final_probe_failure_is_a_failed_verdict(tmp_path):
+    ref, clip = _files(tmp_path)
+    claude = FakeClaude([])
+
+    def broken(argv, **kw):
+        return subprocess.CompletedProcess(argv, 1, "", "no such file")
+
+    verdict = check_final(claude, ref, clip, _plan(), tmp_path / "w", reel_id="r1", run=broken)
+    assert not verdict.passed and "could not read" in verdict.issues[0]
+    assert claude.calls == []
