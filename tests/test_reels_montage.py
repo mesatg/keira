@@ -1,0 +1,613 @@
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import get_args
+
+import pytest
+
+from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound
+from keira.reels.montage import MontageError, build_commands, probe, run_montage
+
+OUT = Path("out/final.mp4")
+CLIPS = {"s1": Path("clips/s1.mp4"), "s2": Path("clips/s2.mp4"), "s3": Path("clips/s3.mp4")}
+ALL_OPS = get_args(Edit.model_fields["op"].annotation)
+
+
+def scene(sid, duration=3.0):
+    return PlannedScene(id=sid, goal="g", duration_s=duration, keyframes=[], steps=[])
+
+
+def make_plan(*, durations=(3.0, 3.0, 3.0), edits=(), overlays=()):
+    scenes = [scene(f"s{i + 1}", d) for i, d in enumerate(durations)]
+    return ReelPlan(
+        concept="c",
+        trend_mechanic="m",
+        sound=Sound(mode="none"),
+        scenes=scenes,
+        edits=list(edits),
+        overlays=list(overlays),
+    )
+
+
+def plan_with_overlay(text, position="bottom", start=0.5, end=2.0):
+    return make_plan(overlays=[Overlay(text=text, scene="s1", start_s=start, end_s=end, position=position)])
+
+
+def flatten(commands):
+    return [arg for argv in commands for arg in argv]
+
+
+def textfile_contents(workdir):
+    return [p.read_bytes().decode("utf-8") for p in sorted(workdir.glob("*.txt"))]
+
+
+def graph(argv):
+    return argv[argv.index("-filter_complex") + 1]
+
+
+def scene_commands(commands, plan):
+    return commands[: len(plan.scenes)]
+
+
+def output_of(argv):
+    return Path(argv[-1])
+
+
+class FakeRun:
+    """Stands in for subprocess.run: answers ffprobe, creates ffmpeg's output file."""
+
+    def __init__(self, *, has_audio=False, returncode=0, stderr="", raises=None):
+        self.calls = []
+        self.kwargs = []
+        self.has_audio = has_audio
+        self.returncode = returncode
+        self.stderr = stderr
+        self.raises = raises
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append(argv)
+        self.kwargs.append(kwargs)
+        if self.raises:
+            raise self.raises
+        if argv[0] == "ffprobe":
+            streams = [{"codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"}]
+            if self.has_audio:
+                streams.append({"codec_type": "audio"})
+            body = json.dumps({"streams": streams, "format": {"duration": "5.5"}})
+            return subprocess.CompletedProcess(argv, 0, stdout=body, stderr="")
+        if self.returncode == 0:
+            output_of(argv).parent.mkdir(parents=True, exist_ok=True)
+            output_of(argv).write_bytes(b"video")
+        return subprocess.CompletedProcess(argv, self.returncode, stdout="", stderr=self.stderr)
+
+    @property
+    def ffmpeg_calls(self):
+        return [c for c in self.calls if c[0] == "ffmpeg"]
+
+
+# --- overlays
+
+
+def test_overlay_text_never_reaches_argv(tmp_path):
+    evil = "a'; rm -rf / : 100% \"x\""
+    argv = " ".join(flatten(build_commands(plan_with_overlay(evil), CLIPS, {}, tmp_path, OUT)))
+    assert evil not in argv
+    assert textfile_contents(tmp_path) == [evil]
+
+
+def test_overlay_disables_text_expansion_so_percent_is_literal(tmp_path):
+    commands = build_commands(plan_with_overlay("100% real"), CLIPS, {}, tmp_path, OUT)
+    assert "expansion=none" in graph(commands[0])
+
+
+def test_emoji_is_stripped_turkish_kept(tmp_path):
+    build_commands(plan_with_overlay("şık ✨"), CLIPS, {}, tmp_path, OUT)
+    assert textfile_contents(tmp_path) == ["şık"]
+
+
+def test_overlay_empty_after_cleaning_is_skipped(tmp_path):
+    commands = build_commands(plan_with_overlay("✨✨"), CLIPS, {}, tmp_path, OUT)
+    assert textfile_contents(tmp_path) == []
+    assert "drawtext" not in " ".join(flatten(commands))
+
+
+def test_long_overlay_wraps_with_plain_newlines_in_its_file(tmp_path):
+    build_commands(plan_with_overlay("this overlay is much too long for one single line"), CLIPS, {}, tmp_path, OUT)
+    [text] = textfile_contents(tmp_path)
+    lines = text.split("\n")
+    assert len(lines) > 1
+    assert all(len(line) <= 26 for line in lines)
+    assert "\r" not in text
+    assert not text.endswith("\n")
+
+
+def test_each_overlay_gets_its_own_file_on_its_own_scene(tmp_path):
+    plan = make_plan(
+        overlays=[
+            Overlay(text="one", scene="s1", start_s=0, end_s=1),
+            Overlay(text="two", scene="s2", start_s=0, end_s=1),
+        ]
+    )
+    commands = build_commands(plan, CLIPS, {}, tmp_path, OUT)
+    assert textfile_contents(tmp_path) == ["one", "two"]
+    assert graph(commands[0]).count("drawtext") == 1
+    assert graph(commands[1]).count("drawtext") == 1
+    assert "drawtext" not in graph(commands[2])
+
+
+@pytest.mark.parametrize(
+    "position,expected",
+    [("top", ":y=270:"), ("center", ":y=(h-text_h)/2:"), ("bottom", ":y=h-text_h-380:")],
+)
+def test_overlay_position_has_safe_margins(tmp_path, position, expected):
+    commands = build_commands(plan_with_overlay("hi", position=position), CLIPS, {}, tmp_path, OUT)
+    assert expected in graph(commands[0])
+
+
+def test_overlay_is_timed_within_its_scene_and_readable(tmp_path):
+    commands = build_commands(plan_with_overlay("hi", start=0.5, end=2.0), CLIPS, {}, tmp_path, OUT)
+    text = graph(commands[0])
+    assert "enable='between(t,0.500,2.000)'" in text
+    assert "box=1" in text
+    assert "x=(w-text_w)/2" in text
+    assert text.index("trim=duration") < text.index("drawtext")
+
+
+def test_font_and_textfile_paths_are_escaped_for_the_filter(tmp_path):
+    workdir = tmp_path / "it's, [x]"
+    commands = build_commands(plan_with_overlay("hi"), CLIPS, {}, workdir, OUT)
+    text = graph(commands[0])
+    assert r"it\\\'s\, \[x\]" in text
+    assert "Poppins-SemiBold.ttf" in text
+    if ":" in tmp_path.as_posix():  # a Windows drive colon survives two parsing levels only as \\:
+        assert r"\\:/" in text
+
+
+def test_overlay_on_unknown_scene_raises(tmp_path):
+    plan = make_plan(overlays=[Overlay(text="x", scene="nope", start_s=0, end_s=1)])
+    with pytest.raises(MontageError, match="nope"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
+# --- normalising
+
+
+def test_every_clip_normalised_to_1080x1920_30fps(tmp_path):
+    plan = make_plan()
+    for argv in scene_commands(build_commands(plan, CLIPS, {}, tmp_path, OUT), plan):
+        text = graph(argv)
+        assert "scale=1080:1920:force_original_aspect_ratio=decrease" in text
+        assert "pad=1080:1920:(ow-iw)/2:(oh-ih)/2" in text
+        assert "setsar=1" in text
+        assert "fps=30" in text
+        assert text.index("scale=") < text.index("pad=") < text.index("setsar=1") < text.index("fps=30")
+        assert "scale=1080:1920," not in text  # no stretching
+
+
+def test_scene_is_held_to_its_declared_duration(tmp_path):
+    commands = build_commands(make_plan(durations=(2.5, 3.0, 3.0)), CLIPS, {}, tmp_path, OUT)
+    text = graph(commands[0])
+    assert "tpad=stop_mode=clone" in text
+    assert "trim=duration=2.500" in text
+    assert "atrim=duration=2.500" in text
+
+
+@pytest.mark.parametrize("name", ["s1.png", "s1.jpg", "s1.WEBP"])
+def test_still_is_looped_for_its_duration(tmp_path, name):
+    clips = {**CLIPS, "s1": Path("clips") / name}
+    argv = build_commands(make_plan(durations=(2.5, 3.0, 3.0)), clips, {}, tmp_path, OUT)[0]
+    at = argv.index("-loop")
+    assert argv[at : at + 8] == ["-loop", "1", "-framerate", "30", "-t", "2.500", "-i", str(clips["s1"])]
+    assert "zoompan" not in graph(argv)
+
+
+def test_video_clip_is_not_looped(tmp_path):
+    assert "-loop" not in build_commands(make_plan(), CLIPS, {}, tmp_path, OUT)[0]
+
+
+def test_missing_clip_raises_before_any_ffmpeg_call(tmp_path):
+    clips = {"s1": CLIPS["s1"], "s2": CLIPS["s2"]}
+    fake = FakeRun()
+    with pytest.raises(MontageError, match="s3"):
+        run_montage(make_plan(), clips, {}, tmp_path, tmp_path / "o.mp4", run=fake)
+    assert fake.calls == []
+
+
+# --- audio
+
+
+def test_clip_without_audio_gets_silent_track(tmp_path):
+    argv = build_commands(make_plan(durations=(2.5, 3.0, 3.0)), CLIPS, {}, tmp_path, OUT)[0]
+    at = argv.index("anullsrc=r=44100:cl=stereo")
+    assert argv[at - 5 : at] == ["-f", "lavfi", "-t", "2.500", "-i"]
+    assert "[1:a]" in graph(argv)
+    assert "[0:a]" not in graph(argv)
+
+
+def test_voice_replaces_native_clip_audio(tmp_path):
+    voice = {"s1": Path("voice/s1.mp3")}
+    argv = build_commands(make_plan(), CLIPS, voice, tmp_path, OUT, audio_clips={"s1"})[0]
+    assert str(voice["s1"]) in argv
+    assert "[1:a]" in graph(argv)
+    assert "[0:a]" not in graph(argv)
+    assert "anullsrc" not in " ".join(argv)
+
+
+def test_native_audio_kept_only_without_voice(tmp_path):
+    argv = build_commands(make_plan(), CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0]
+    assert "[0:a]" in graph(argv)
+    assert "anullsrc" not in " ".join(argv)
+
+
+def test_scene_audio_is_uniform_for_concat(tmp_path):
+    text = graph(build_commands(make_plan(), CLIPS, {}, tmp_path, OUT)[0])
+    assert "aresample=44100" in text
+    assert "aformat=sample_fmts=fltp:channel_layouts=stereo" in text
+    assert "apad" in text
+
+
+# --- output
+
+
+def test_output_flags(tmp_path):
+    final = build_commands(make_plan(), CLIPS, {}, tmp_path, OUT)[-1]
+    assert final[final.index("-c:v") + 1] == "libx264"
+    assert final[final.index("-c:a") + 1] == "aac"
+    assert final[final.index("-pix_fmt") + 1] == "yuv420p"
+    assert final[final.index("-movflags") + 1] == "+faststart"
+    assert final[-1] == str(OUT.with_name("final.part.mp4"))
+
+
+def test_commands_are_noninteractive_argv_lists(tmp_path):
+    for argv in build_commands(make_plan(), CLIPS, {}, tmp_path, OUT):
+        assert isinstance(argv, list)
+        assert argv[0] == "ffmpeg"
+        assert "-y" in argv
+        assert "-nostdin" in argv
+
+
+def test_scene_order_is_plan_order(tmp_path):
+    commands = build_commands(make_plan(), CLIPS, {}, tmp_path, OUT)
+    final = commands[-1]
+    inputs = [final[i + 1] for i, a in enumerate(final) if a == "-i"]
+    assert inputs == [c[-1] for c in commands[:3]]
+    assert "[0:v][0:a][1:v][1:a][2:v][2:a]concat=n=3:v=1:a=1[v][a]" in graph(final)
+
+
+# --- edits
+
+EDIT_EXPECTATIONS = {
+    "trim": (Edit(op="trim", scenes=["s1"], start_s=1.0, end_s=2.5), "trim=start=1.000:end=2.500"),
+    "speed": (Edit(op="speed", scenes=["s1"], factor=2.0), "setpts=PTS/2"),
+    "reverse": (Edit(op="reverse", scenes=["s1"]), ",reverse"),
+    "freeze": (Edit(op="freeze", scenes=["s1"], start_s=1.0, end_s=2.0), "loop=loop=30:size=1:start=30"),
+    "split": (Edit(op="split", scenes=["s1", "s2"]), "vstack=inputs=2"),
+    "cut": (Edit(op="cut", scenes=["s1", "s2"]), "concat=n=3:v=1:a=1"),
+    "crossfade": (Edit(op="crossfade", scenes=["s1", "s2"]), "xfade=transition=fade"),
+    "photo_sequence": (Edit(op="photo_sequence", scenes=["s1", "s2"]), "concat=n=2:v=1:a=1"),
+}
+
+
+def test_expectations_cover_every_edit_op():
+    assert set(EDIT_EXPECTATIONS) == set(ALL_OPS)
+
+
+@pytest.mark.parametrize("op", ALL_OPS)
+def test_each_edit_op_is_built(tmp_path, op):
+    edit, expected = EDIT_EXPECTATIONS[op]
+    joined = " ".join(flatten(build_commands(make_plan(edits=[edit]), CLIPS, {}, tmp_path, OUT)))
+    assert expected in joined
+
+
+@pytest.mark.parametrize("op", ALL_OPS)
+def test_edit_naming_unknown_scene_raises(tmp_path, op):
+    edit = EDIT_EXPECTATIONS[op][0].model_copy(update={"scenes": ["s1", "ghost"]})
+    fake = FakeRun()
+    with pytest.raises(MontageError, match="ghost"):
+        run_montage(make_plan(edits=[edit]), CLIPS, {}, tmp_path, tmp_path / "o.mp4", run=fake)
+    assert fake.calls == []
+
+
+def test_trim_sets_scene_length(tmp_path):
+    plan = make_plan(edits=[Edit(op="trim", scenes=["s1"], start_s=1.0, end_s=2.5)])
+    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
+    assert "trim=duration=1.500" in text
+    assert "atrim=start=1.000:end=2.500" in text
+
+
+def test_second_trim_on_a_scene_raises(tmp_path):
+    trim = Edit(op="trim", scenes=["s1"], start_s=0.0, end_s=1.0)
+    with pytest.raises(MontageError, match="trim"):
+        build_commands(make_plan(edits=[trim, trim]), CLIPS, {}, tmp_path, OUT)
+
+
+def test_trim_with_end_before_start_raises(tmp_path):
+    plan = make_plan(edits=[Edit(op="trim", scenes=["s1"], start_s=2.0, end_s=1.0)])
+    with pytest.raises(MontageError, match="trim"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
+def test_speed_changes_length_and_native_audio_tempo(tmp_path):
+    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=2.0)])
+    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
+    assert "trim=duration=1.500" in text
+    assert "atempo=2" in text
+
+
+def test_extreme_speed_chains_atempo_inside_its_range(tmp_path):
+    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=0.25)])
+    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
+    assert "atempo=0.5,atempo=0.5" in text
+    assert "trim=duration=12.000" in text
+
+
+@pytest.mark.parametrize("factor", [None, 0, -1])
+def test_speed_needs_positive_factor(tmp_path, factor):
+    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=factor)])
+    with pytest.raises(MontageError, match="speed"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
+def test_reverse_applies_to_native_audio_too(tmp_path):
+    plan = make_plan(edits=[Edit(op="reverse", scenes=["s1"])])
+    assert "areverse" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
+
+
+def test_freeze_keeps_scene_length(tmp_path):
+    plan = make_plan(edits=[Edit(op="freeze", scenes=["s1"], start_s=1.0, end_s=2.0)])
+    assert "trim=duration=3.000" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[0])
+
+
+def test_freeze_without_times_holds_first_frame_for_the_scene(tmp_path):
+    plan = make_plan(edits=[Edit(op="freeze", scenes=["s1"])])
+    assert "loop=loop=90:size=1:start=0" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[0])
+
+
+def test_freeze_outside_scene_raises(tmp_path):
+    plan = make_plan(edits=[Edit(op="freeze", scenes=["s1"], start_s=5.0)])
+    with pytest.raises(MontageError, match="freeze"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
+def test_split_stacks_scenes_into_one_segment_of_the_longest_length(tmp_path):
+    plan = make_plan(durations=(2.0, 3.0, 3.0), edits=[Edit(op="split", scenes=["s1", "s2"])])
+    commands = build_commands(plan, CLIPS, {}, tmp_path, OUT)
+    assert len(commands) == 5  # three scenes, the split, the final concat
+    assert "trim=duration=3.000" in graph(commands[0])  # the shorter scene is held
+    text = graph(commands[3])
+    assert "crop=1080:960:0:480" in text
+    assert "[c0][c1]vstack=inputs=2" in text
+    assert "amix=inputs=2:duration=longest:normalize=0" in text
+    assert "concat=n=2:v=1:a=1" in graph(commands[4])
+
+
+def test_split_overlay_stays_inside_the_cropped_band(tmp_path):
+    plan = make_plan(
+        edits=[Edit(op="split", scenes=["s1", "s2"])],
+        overlays=[Overlay(text="hi", scene="s1", start_s=0, end_s=1, position="top")],
+    )
+    assert ":y=520:" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[0])
+
+
+def test_photo_sequence_flashes_first_frames_in_listed_order(tmp_path):
+    clips = {"s1": Path("a.png"), "s2": Path("b.png"), "s3": CLIPS["s3"]}
+    plan = make_plan(edits=[Edit(op="photo_sequence", scenes=["s2", "s1"])])
+    commands = build_commands(plan, clips, {}, tmp_path, OUT)
+    assert len(commands) == 5
+    for argv in commands[:2]:
+        assert "trim=end_frame=1" in graph(argv)
+        assert "trim=duration=0.400" in graph(argv)
+    block = commands[3]
+    inputs = [block[i + 1] for i, a in enumerate(block) if a == "-i"]
+    assert inputs == [commands[1][-1], commands[0][-1]]
+    assert "concat=n=2:v=1:a=1" in graph(commands[4])
+
+
+def test_voiced_photo_holds_for_its_line(tmp_path):
+    plan = make_plan(edits=[Edit(op="photo_sequence", scenes=["s1", "s2"])])
+    commands = build_commands(plan, CLIPS, {"s1": Path("v.mp3")}, tmp_path, OUT)
+    assert "trim=duration=3.000" in graph(commands[0])
+    assert "trim=duration=0.400" in graph(commands[1])
+
+
+def test_crossfade_offsets_are_computed_from_lengths(tmp_path):
+    plan = make_plan(
+        durations=(2.0, 3.0, 4.0),
+        edits=[Edit(op="crossfade", scenes=["s1", "s2", "s3"])],
+    )
+    commands = build_commands(plan, CLIPS, {}, tmp_path, OUT)
+    assert len(commands) == 5
+    text = graph(commands[3])
+    assert "[0:v][1:v]xfade=transition=fade:duration=0.500:offset=1.500[v1]" in text
+    assert "[v1][2:v]xfade=transition=fade:duration=0.500:offset=4.000[v2]" in text
+    assert "[0:a][1:a]acrossfade=d=0.500[a1]" in text
+    assert "[a1][2:a]acrossfade=d=0.500[a2]" in text
+
+
+def test_crossfade_shrinks_on_short_scenes(tmp_path):
+    plan = make_plan(durations=(0.6, 3.0, 3.0), edits=[Edit(op="crossfade", scenes=["s1", "s2"])])
+    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[3])
+    assert "duration=0.300:offset=0.300" in text
+
+
+def test_separate_crossfades_on_shared_scene_form_one_chain(tmp_path):
+    plan = make_plan(
+        edits=[Edit(op="crossfade", scenes=["s1", "s2"]), Edit(op="crossfade", scenes=["s2", "s3"])]
+    )
+    commands = build_commands(plan, CLIPS, {}, tmp_path, OUT)
+    assert graph(commands[3]).count("xfade=") == 2
+    assert "concat=n=1:v=1:a=1" in graph(commands[4])
+
+
+def test_crossfade_between_non_adjacent_scenes_raises(tmp_path):
+    plan = make_plan(edits=[Edit(op="crossfade", scenes=["s1", "s3"])])
+    with pytest.raises(MontageError, match="adjacent"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
+@pytest.mark.parametrize("op", ["split", "crossfade", "photo_sequence"])
+def test_multi_scene_op_needs_two_scenes(tmp_path, op):
+    with pytest.raises(MontageError, match=op):
+        build_commands(make_plan(edits=[Edit(op=op, scenes=["s1"])]), CLIPS, {}, tmp_path, OUT)
+
+
+def test_scene_cannot_join_two_composites(tmp_path):
+    plan = make_plan(
+        edits=[Edit(op="split", scenes=["s1", "s2"]), Edit(op="photo_sequence", scenes=["s2", "s3"])]
+    )
+    with pytest.raises(MontageError, match="s2"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
+# --- running
+
+
+def test_run_montage_writes_atomically_with_timeout_and_no_shell(tmp_path):
+    out = tmp_path / "final" / "reel.mp4"
+    fake = FakeRun()
+    assert run_montage(make_plan(), CLIPS, {}, tmp_path / "w", out, run=fake) == out
+    assert out.read_bytes() == b"video"
+    assert not out.with_name("reel.part.mp4").exists()
+    ffmpeg_kwargs = [k for c, k in zip(fake.calls, fake.kwargs) if c[0] == "ffmpeg"]
+    assert ffmpeg_kwargs and all(k["timeout"] == 300 and not k.get("shell") for k in ffmpeg_kwargs)
+
+
+def test_run_montage_probes_for_native_audio(tmp_path):
+    fake = FakeRun(has_audio=True)
+    run_montage(make_plan(), CLIPS, {"s2": Path("v.mp3")}, tmp_path / "w", tmp_path / "o.mp4", run=fake)
+    probed = [c[-1] for c in fake.calls if c[0] == "ffprobe"]
+    assert probed == [str(CLIPS["s1"]), str(CLIPS["s3"])]  # voiced scenes drop native audio anyway
+    assert "[0:a]" in graph(fake.ffmpeg_calls[0])
+
+
+def test_run_montage_does_not_probe_stills(tmp_path):
+    clips = {"s1": Path("a.png"), "s2": Path("b.jpg"), "s3": Path("c.webp")}
+    fake = FakeRun()
+    run_montage(make_plan(), clips, {}, tmp_path / "w", tmp_path / "o.mp4", run=fake)
+    assert [c for c in fake.calls if c[0] == "ffprobe"] == []
+
+
+def test_ffmpeg_failure_raises_montage_error(tmp_path):
+    out = tmp_path / "o.mp4"
+    fake = FakeRun(returncode=1, stderr="x" * 5000 + "Invalid filter")
+    voice = {sid: Path("v.mp3") for sid in CLIPS}
+    with pytest.raises(MontageError, match="Invalid filter") as err:
+        run_montage(make_plan(), CLIPS, voice, tmp_path / "w", out, run=fake)
+    assert len(str(err.value)) < 1000
+    assert not out.exists()
+    assert len(fake.ffmpeg_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [subprocess.TimeoutExpired(cmd="ffmpeg", timeout=300), FileNotFoundError("ffmpeg")],
+)
+def test_timeout_or_missing_ffmpeg_raises_montage_error(tmp_path, error):
+    voice = {sid: Path("v.mp3") for sid in CLIPS}
+    with pytest.raises(MontageError):
+        run_montage(make_plan(), CLIPS, voice, tmp_path / "w", tmp_path / "o.mp4", run=FakeRun(raises=error))
+
+
+def test_failure_on_final_pass_leaves_no_part_file(tmp_path):
+    out = tmp_path / "o.mp4"
+    part = tmp_path / "o.part.mp4"
+    inner = FakeRun()
+
+    def run(argv, **kwargs):
+        result = inner(argv, **kwargs)
+        if output_of(argv) == part:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="boom")
+        return result
+
+    with pytest.raises(MontageError, match="boom"):
+        run_montage(make_plan(), CLIPS, {}, tmp_path / "w", out, run=run)
+    assert not part.exists()
+    assert not out.exists()
+
+
+# --- probe
+
+
+def test_probe_reads_stream_facts():
+    info = probe(Path("clip.mp4"), run=FakeRun(has_audio=True))
+    assert info == {"width": 720, "height": 1280, "fps": 24.0, "duration": 5.5, "has_audio": True}
+
+
+def test_probe_without_audio():
+    assert probe(Path("clip.mp4"), run=FakeRun())["has_audio"] is False
+
+
+def test_probe_failure_raises_montage_error():
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no such file")
+
+    with pytest.raises(MontageError, match="no such file"):
+        probe(Path("clip.mp4"), run=run)
+
+
+def test_probe_garbage_raises_montage_error():
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout="not json", stderr="")
+
+    with pytest.raises(MontageError):
+        probe(Path("clip.mp4"), run=run)
+
+
+def test_probe_no_video_stream_raises_montage_error():
+    def run(argv, **kwargs):
+        body = json.dumps({"streams": [{"codec_type": "audio"}], "format": {"duration": "1"}})
+        return subprocess.CompletedProcess(argv, 0, stdout=body, stderr="")
+
+    with pytest.raises(MontageError):
+        probe(Path("clip.mp4"), run=run)
+
+
+# --- real ffmpeg
+
+
+def _lavfi_clip(path, size, *, audio):
+    argv = ["ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=24:duration=2"]
+    if audio:
+        argv += ["-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac"]
+    subprocess.run([*argv, "-pix_fmt", "yuv420p", str(path)], check=True, capture_output=True, timeout=60)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_real_ffmpeg_end_to_end(tmp_path):
+    from PIL import Image
+
+    _lavfi_clip(tmp_path / "a.mp4", "720x1280", audio=True)
+    _lavfi_clip(tmp_path / "b.mp4", "1280x720", audio=False)
+    _lavfi_clip(tmp_path / "c.mp4", "640x640", audio=False)
+    _lavfi_clip(tmp_path / "d.mp4", "720x1280", audio=False)
+    Image.new("RGB", (800, 600), (200, 80, 80)).save(tmp_path / "e.png")
+    Image.new("RGB", (600, 800), (80, 80, 200)).save(tmp_path / "f.jpg")
+    clips = {
+        "s1": tmp_path / "a.mp4",
+        "s2": tmp_path / "b.mp4",
+        "s3": tmp_path / "c.mp4",
+        "s4": tmp_path / "d.mp4",
+        "s5": tmp_path / "e.png",
+        "s6": tmp_path / "f.jpg",
+    }
+    plan = make_plan(
+        durations=(2.0, 2.0, 2.0, 2.0, 1.0, 1.0),
+        edits=[
+            Edit(op="trim", scenes=["s1"], start_s=0.5, end_s=1.5),
+            Edit(op="speed", scenes=["s2"], factor=2.0),
+            Edit(op="reverse", scenes=["s2"]),
+            Edit(op="freeze", scenes=["s3"], start_s=0.5, end_s=1.0),
+            Edit(op="crossfade", scenes=["s1", "s2"]),
+            Edit(op="split", scenes=["s3", "s4"]),
+            Edit(op="photo_sequence", scenes=["s5", "s6"]),
+        ],
+        overlays=[Overlay(text="şık 100% it's: a, b", scene="s1", start_s=0, end_s=1, position="top")],
+    )
+    out = tmp_path / "out" / "reel.mp4"
+    assert run_montage(plan, clips, {}, tmp_path / "w", out) == out
+    info = probe(out)
+    assert (info["width"], info["height"]) == (1080, 1920)
+    assert info["fps"] == pytest.approx(30, abs=0.5)
+    assert info["has_audio"] is True
+    assert info["duration"] > 2

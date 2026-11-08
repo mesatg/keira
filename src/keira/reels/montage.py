@@ -1,0 +1,490 @@
+"""Free ffmpeg montage: scene clips, voice lines, declared edits and overlays into the final 1080x1920 reel.
+
+The work is simple separate passes: one normalised intermediate per scene, one file per composite
+(split, photo sequence, crossfade chain), then a concat of those into the output.
+"""
+
+import json
+import re
+import subprocess
+import textwrap
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from keira.compose import FONT_FILE, FONT_SIZE, renderable
+from keira.reels.models import Overlay, PlannedScene, ReelPlan
+
+WIDTH = 1080
+HEIGHT = 1920
+FPS = 30
+SAMPLE_RATE = 44100
+COMMAND_TIMEOUT_S = 300
+PROBE_TIMEOUT_S = 60
+STDERR_TAIL = 500
+
+STILL_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+SCENE_OPS = {"trim", "speed", "reverse", "freeze"}
+COMPOSITE_OPS = {"split", "photo_sequence"}
+MULTI_SCENE_OPS = COMPOSITE_OPS | {"crossfade"}
+
+CROSSFADE_S = 0.5
+PHOTO_HOLD_S = 0.4
+OVERLAY_WRAP_CHARS = 26
+OVERLAY_MARGIN_TOP = 270  # clear of the Reels header
+OVERLAY_MARGIN_BOTTOM = 380  # clear of the caption and buttons
+OVERLAY_MARGIN_SPLIT = 40
+
+AUDIO_FORMAT = f"aresample={SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo"
+ENCODE = [
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", str(FPS),
+    "-c:a", "aac", "-b:a", "192k", "-ar", str(SAMPLE_RATE), "-ac", "2",
+]
+
+
+class MontageError(RuntimeError):
+    pass
+
+
+@dataclass
+class _Recipe:
+    """A scene's own edits: the source window, then filters in declared order, and the resulting length."""
+
+    start: float
+    end: float
+    length: float
+    video: list[str] = field(default_factory=list)
+    audio: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _Block:
+    """One entry of the final timeline: a plain scene or a composite made of several."""
+
+    kind: str  # "scene", "split" or "photo_sequence"
+    scenes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Layout:
+    recipes: dict[str, _Recipe]
+    blocks: list[_Block]
+    links: set[int]  # block indexes crossfaded into the block after them
+
+
+@dataclass(frozen=True)
+class _Segment:
+    path: Path
+    duration: float
+
+
+def _num(value: float) -> str:
+    return f"{value:.3f}"
+
+
+def _is_still(path: Path) -> bool:
+    return path.suffix.lower() in STILL_SUFFIXES
+
+
+def _part_path(out: Path) -> Path:
+    return out.with_name(out.stem + ".part.mp4")  # keeps .mp4 so ffmpeg infers the container
+
+
+def _filter_path(path: Path) -> str:
+    """Escape a path for a filter option value: once for the option parser, once for the filtergraph parser."""
+    option_level = re.sub(r"([\\':])", r"\\\1", path.as_posix())
+    return re.sub(r"([\\'\[\],;])", r"\\\1", option_level)
+
+
+def _atempo(factor: float) -> list[str]:
+    """atempo only takes 0.5-2.0 reliably across ffmpeg versions, so larger changes are chained."""
+    filters = []
+    while factor > 2:
+        filters.append("atempo=2")
+        factor /= 2
+    while factor < 0.5:
+        filters.append("atempo=0.5")
+        factor /= 0.5
+    filters.append(f"atempo={factor:g}")
+    return filters
+
+
+def _recipe(scene: PlannedScene, plan: ReelPlan) -> _Recipe:
+    edits = [e for e in plan.edits if e.op in SCENE_OPS and scene.id in e.scenes]
+    trims = [e for e in edits if e.op == "trim"]
+    if len(trims) > 1:
+        raise MontageError(f"scene {scene.id} has more than one trim")
+    start, end = 0.0, scene.duration_s
+    if trims:
+        start = trims[0].start_s if trims[0].start_s is not None else start
+        end = trims[0].end_s if trims[0].end_s is not None else end
+    if not 0 <= start < end:
+        raise MontageError(f"trim on scene {scene.id} needs 0 <= start_s < end_s, got {start}..{end}")
+
+    recipe = _Recipe(start=start, end=end, length=end - start)
+    for edit in edits:
+        if edit.op == "speed":
+            if edit.factor is None or edit.factor <= 0:
+                raise MontageError(f"speed on scene {scene.id} needs a positive factor, got {edit.factor}")
+            recipe.video += [f"setpts=PTS/{edit.factor:g}", f"fps={FPS}"]
+            recipe.audio += _atempo(edit.factor)
+            recipe.length /= edit.factor
+        elif edit.op == "reverse":
+            recipe.video.append("reverse")
+            recipe.audio.append("areverse")
+        elif edit.op == "freeze":
+            hold_from = edit.start_s if edit.start_s is not None else 0.0
+            hold_to = min(edit.end_s, recipe.length) if edit.end_s is not None else recipe.length
+            if not 0 <= hold_from < hold_to:
+                raise MontageError(f"freeze on scene {scene.id} is outside the scene: {hold_from}..{hold_to}")
+            frames = max(1, round((hold_to - hold_from) * FPS))
+            recipe.video += [
+                f"loop=loop={frames}:size=1:start={round(hold_from * FPS)}",
+                f"setpts=N/({FPS}*TB)",
+            ]
+    return recipe
+
+
+def _layout(plan: ReelPlan, clips: dict[str, Path]) -> _Layout:
+    """Validate the plan against its clips and work out the timeline, without touching ffmpeg."""
+    order = [s.id for s in plan.scenes]
+    missing = [sid for sid in order if sid not in clips]
+    if missing:
+        raise MontageError(f"no clip for scenes: {missing}")
+    known = set(order)
+    for edit in plan.edits:
+        unknown = [sid for sid in edit.scenes if sid not in known]
+        if unknown:
+            raise MontageError(f"{edit.op} names scenes not in the plan: {unknown}")
+        if edit.op in MULTI_SCENE_OPS and len(set(edit.scenes)) < 2:
+            raise MontageError(f"{edit.op} needs at least two different scenes: {edit.scenes}")
+    for overlay in plan.overlays:
+        if overlay.scene not in known:
+            raise MontageError(f"overlay names a scene not in the plan: {overlay.scene}")
+
+    composite_of: dict[str, _Block] = {}
+    for edit in plan.edits:
+        if edit.op in COMPOSITE_OPS:
+            block = _Block(edit.op, tuple(dict.fromkeys(edit.scenes)))
+            for sid in block.scenes:
+                if sid in composite_of:
+                    raise MontageError(f"scene {sid} is in more than one split or photo_sequence")
+                composite_of[sid] = block
+
+    blocks: list[_Block] = []
+    for sid in order:  # a composite takes the place of its earliest scene in the plan
+        block = composite_of.get(sid, _Block("scene", (sid,)))
+        if block not in blocks:
+            blocks.append(block)
+
+    index_of = {sid: i for i, block in enumerate(blocks) for sid in block.scenes}
+    links: set[int] = set()
+    for edit in plan.edits:
+        if edit.op == "crossfade":
+            for left, right in zip(edit.scenes, edit.scenes[1:]):
+                if index_of[right] != index_of[left] + 1:
+                    raise MontageError(f"crossfade needs adjacent scenes: {left}, {right}")
+                links.add(index_of[left])
+
+    return _Layout({s.id: _recipe(s, plan) for s in plan.scenes}, blocks, links)
+
+
+def _scene_lengths(layout: _Layout, voice: dict[str, Path]) -> dict[str, float]:
+    lengths = {sid: recipe.length for sid, recipe in layout.recipes.items()}
+    for block in layout.blocks:
+        if block.kind == "split":
+            longest = max(lengths[sid] for sid in block.scenes)
+            lengths.update(dict.fromkeys(block.scenes, longest))
+        elif block.kind == "photo_sequence":
+            for sid in block.scenes:
+                if sid not in voice:  # a voiced photo stays up for its line
+                    lengths[sid] = min(lengths[sid], PHOTO_HOLD_S)
+    return lengths
+
+
+def _cell_height(count: int) -> int:
+    return (HEIGHT // count) & ~1
+
+
+def _split_bands(layout: _Layout) -> dict[str, tuple[int, int]]:
+    """The part of the frame each split member keeps: its overlays have to land inside it."""
+    bands: dict[str, tuple[int, int]] = {}
+    for block in layout.blocks:
+        if block.kind == "split":
+            cell = _cell_height(len(block.scenes))
+            top = (HEIGHT - cell) // 2
+            bands.update(dict.fromkeys(block.scenes, (top, top + cell)))
+    return bands
+
+
+def _overlay_y(position: str, band: tuple[int, int] | None) -> str:
+    if position == "center":
+        return "(h-text_h)/2"
+    if band is None:
+        return str(OVERLAY_MARGIN_TOP) if position == "top" else f"h-text_h-{OVERLAY_MARGIN_BOTTOM}"
+    top, bottom = band
+    if position == "top":
+        return str(top + OVERLAY_MARGIN_SPLIT)
+    return f"h-text_h-{HEIGHT - bottom + OVERLAY_MARGIN_SPLIT}"
+
+
+def _drawtext(overlay: Overlay, number: int, workdir: Path, band: tuple[int, int] | None) -> str | None:
+    """Write the overlay's text to its own file; the text itself never enters the argv."""
+    lines = textwrap.wrap(renderable(overlay.text), width=OVERLAY_WRAP_CHARS)
+    if not lines:
+        return None
+    textfile = workdir / f"overlay_{number:03d}.txt"
+    textfile.write_bytes("\n".join(lines).encode("utf-8"))
+    options = [
+        f"fontfile={_filter_path(FONT_FILE)}",
+        f"textfile={_filter_path(textfile)}",
+        "expansion=none",  # otherwise a % in the text is parsed as a format sequence
+        f"fontsize={FONT_SIZE}",
+        "fontcolor=white",
+        "line_spacing=12",
+        "box=1",
+        "boxcolor=black@0.45",
+        "boxborderw=16",
+        "x=(w-text_w)/2",
+        f"y={_overlay_y(overlay.position, band)}",
+        f"enable='between(t,{_num(overlay.start_s)},{_num(overlay.end_s)})'",
+    ]
+    return "drawtext=" + ":".join(options)
+
+
+def _ffmpeg(inputs: list[str], graph: str, maps: list[str], target: Path, *extra: str) -> list[str]:
+    return [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        *inputs, "-filter_complex", graph, *maps, *ENCODE, *extra, str(target),
+    ]
+
+
+def _scene_command(
+    clip: Path,
+    voice: Path | None,
+    native_audio: bool,
+    recipe: _Recipe,
+    length: float,
+    first_frame_only: bool,
+    drawtexts: list[str],
+    target: Path,
+) -> list[str]:
+    span = _num(length)
+    if _is_still(clip):
+        inputs = ["-loop", "1", "-framerate", str(FPS), "-t", _num(recipe.end), "-i", str(clip)]
+    else:
+        inputs = ["-i", str(clip)]
+
+    video = [
+        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease",
+        f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+        "setsar=1",
+        f"fps={FPS}",
+        f"tpad=stop_mode=clone:stop_duration={_num(recipe.end)}",  # a clip shorter than its window holds
+        f"trim=start={_num(recipe.start)}:end={_num(recipe.end)}",
+        "setpts=PTS-STARTPTS",
+        *recipe.video,
+    ]
+    if first_frame_only:
+        video += ["trim=end_frame=1", "setpts=PTS-STARTPTS"]
+    video += [
+        f"tpad=stop_mode=clone:stop_duration={span}",
+        f"trim=duration={span}",
+        "setpts=PTS-STARTPTS",
+        *drawtexts,
+        "format=yuv420p",
+    ]
+
+    audio: list[str] = []
+    if voice is not None:
+        inputs += ["-i", str(voice)]
+        source = "[1:a]"
+    elif native_audio:
+        source = "[0:a]"
+        audio += [f"atrim=start={_num(recipe.start)}:end={_num(recipe.end)}", "asetpts=PTS-STARTPTS", *recipe.audio]
+    else:
+        inputs += ["-f", "lavfi", "-t", span, "-i", f"anullsrc=r={SAMPLE_RATE}:cl=stereo"]
+        source = "[1:a]"
+    audio += [AUDIO_FORMAT, "apad", f"atrim=duration={span}", "asetpts=PTS-STARTPTS"]
+
+    graph = f"[0:v]{','.join(video)}[v];{source}{','.join(audio)}[a]"
+    return _ffmpeg(inputs, graph, ["-map", "[v]", "-map", "[a]"], target)
+
+
+def _inputs(paths: list[Path]) -> list[str]:
+    return [arg for path in paths for arg in ("-i", str(path))]
+
+
+def _concat_graph(count: int) -> str:
+    pads = "".join(f"[{i}:v][{i}:a]" for i in range(count))
+    return f"{pads}concat=n={count}:v=1:a=1[v][a]"
+
+
+def _concat_command(paths: list[Path], target: Path, *extra: str) -> list[str]:
+    return _ffmpeg(_inputs(paths), _concat_graph(len(paths)), ["-map", "[v]", "-map", "[a]"], target, *extra)
+
+
+def _split_command(paths: list[Path], target: Path) -> list[str]:
+    """Stack the scenes top to bottom, each cut to the middle band of its frame so nothing is stretched."""
+    count = len(paths)
+    cell = _cell_height(count)
+    crop = f"crop={WIDTH}:{cell}:0:{(HEIGHT - cell) // 2}"
+    crops = ";".join(f"[{i}:v]{crop}[c{i}]" for i in range(count))
+    cells = "".join(f"[c{i}]" for i in range(count))
+    pad = f"pad={WIDTH}:{HEIGHT}:0:{(HEIGHT - cell * count) // 2}"
+    stack = f"{cells}vstack=inputs={count},{pad},setsar=1,format=yuv420p[v]"
+    voices = "".join(f"[{i}:a]" for i in range(count))
+    mix = f"{voices}amix=inputs={count}:duration=longest:normalize=0,{AUDIO_FORMAT}[a]"
+    return _ffmpeg(_inputs(paths), f"{crops};{stack};{mix}", ["-map", "[v]", "-map", "[a]"], target)
+
+
+def _crossfade_command(segments: list[_Segment], target: Path) -> list[str]:
+    """Chain xfade/acrossfade over the segments."""
+    parts = []
+    video, audio = "[0:v]", "[0:a]"
+    running = segments[0].duration
+    for i in range(1, len(segments)):
+        # At most half of either side, so a segment crossfaded at both ends still fits.
+        fade = min(CROSSFADE_S, segments[i - 1].duration / 2, segments[i].duration / 2)
+        offset = running - fade
+        parts.append(f"{video}[{i}:v]xfade=transition=fade:duration={_num(fade)}:offset={_num(offset)}[v{i}]")
+        parts.append(f"{audio}[{i}:a]acrossfade=d={_num(fade)}[a{i}]")
+        video, audio = f"[v{i}]", f"[a{i}]"
+        running = offset + segments[i].duration
+    return _ffmpeg(_inputs([s.path for s in segments]), ";".join(parts), ["-map", video, "-map", audio], target)
+
+
+def build_commands(
+    plan: ReelPlan,
+    clips: dict[str, Path],
+    voice: dict[str, Path],
+    workdir: Path,
+    out: Path,
+    *,
+    audio_clips: set[str] | None = None,
+) -> list[list[str]]:
+    """Every ffmpeg pass in order. The last one writes `<out stem>.part.mp4`; run_montage moves it onto out.
+
+    audio_clips holds the scene ids whose clip has an audio stream (None: treat them all as silent).
+    Overlay text files are written to workdir here.
+    """
+    layout = _layout(plan, clips)
+    workdir.mkdir(parents=True, exist_ok=True)
+    lengths = _scene_lengths(layout, voice)
+    bands = _split_bands(layout)
+    with_audio = audio_clips or set()
+    photo_scenes = {sid for b in layout.blocks if b.kind == "photo_sequence" for sid in b.scenes}
+
+    numbered_overlays = list(enumerate(plan.overlays))
+    commands: list[list[str]] = []
+    paths: dict[str, Path] = {}
+    for i, scene in enumerate(plan.scenes):
+        drawn = [
+            _drawtext(overlay, number, workdir, bands.get(scene.id))
+            for number, overlay in numbered_overlays
+            if overlay.scene == scene.id
+        ]
+        paths[scene.id] = workdir / f"scene_{i:03d}.mp4"
+        commands.append(
+            _scene_command(
+                clips[scene.id],
+                voice.get(scene.id),
+                scene.id in with_audio and scene.id not in voice and not _is_still(clips[scene.id]),
+                layout.recipes[scene.id],
+                lengths[scene.id],
+                scene.id in photo_scenes,
+                [d for d in drawn if d],
+                paths[scene.id],
+            )
+        )
+
+    segments: list[_Segment] = []
+    for n, block in enumerate(layout.blocks):
+        members = [paths[sid] for sid in block.scenes]
+        if block.kind == "scene":
+            segments.append(_Segment(members[0], lengths[block.scenes[0]]))
+            continue
+        target = workdir / f"block_{n:03d}.mp4"
+        if block.kind == "split":
+            commands.append(_split_command(members, target))
+            segments.append(_Segment(target, max(lengths[sid] for sid in block.scenes)))
+        else:
+            commands.append(_concat_command(members, target))
+            segments.append(_Segment(target, sum(lengths[sid] for sid in block.scenes)))
+
+    timeline: list[Path] = []
+    first = 0
+    while first < len(segments):
+        last = first
+        while last in layout.links:
+            last += 1
+        if last == first:
+            timeline.append(segments[first].path)
+        else:
+            target = workdir / f"xfade_{first:03d}.mp4"
+            commands.append(_crossfade_command(segments[first : last + 1], target))
+            timeline.append(target)
+        first = last + 1
+
+    commands.append(_concat_command(timeline, _part_path(out), "-movflags", "+faststart"))
+    return commands
+
+
+def _call(argv: list[str], run, timeout: int) -> subprocess.CompletedProcess:
+    try:
+        result = run(
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=timeout
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise MontageError(f"{argv[0]} unavailable or timed out: {exc}"[:STDERR_TAIL]) from exc
+    if result.returncode != 0:
+        raise MontageError(f"{argv[0]} failed: {(result.stderr or '')[-STDERR_TAIL:]}")
+    return result
+
+
+def probe(path: Path, *, run=subprocess.run) -> dict:
+    """Facts about a media file: width, height, fps, duration, has_audio."""
+    argv = ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)]
+    result = _call(argv, run, PROBE_TIMEOUT_S)
+    try:
+        data = json.loads(result.stdout)
+        streams = data["streams"]
+        video = next(s for s in streams if s["codec_type"] == "video")
+        numerator, denominator = video["r_frame_rate"].split("/")
+        return {
+            "width": int(video["width"]),
+            "height": int(video["height"]),
+            "fps": int(numerator) / int(denominator),
+            "duration": float(data["format"]["duration"]),
+            "has_audio": any(s["codec_type"] == "audio" for s in streams),
+        }
+    except (ValueError, KeyError, TypeError, ZeroDivisionError, StopIteration) as exc:
+        raise MontageError(f"could not read ffprobe output for {path.name}: {exc!r}") from exc
+
+
+def run_montage(
+    plan: ReelPlan,
+    clips: dict[str, Path],
+    voice: dict[str, Path],
+    workdir: Path,
+    out: Path,
+    *,
+    run=subprocess.run,
+) -> Path:
+    _layout(plan, clips)  # a bad plan fails before any ffmpeg or ffprobe call
+    audio_clips = {
+        s.id
+        for s in plan.scenes
+        if s.id not in voice and not _is_still(clips[s.id]) and probe(clips[s.id], run=run)["has_audio"]
+    }
+    commands = build_commands(plan, clips, voice, workdir, out, audio_clips=audio_clips)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = _part_path(out)
+    try:
+        for argv in commands:
+            _call(argv, run, COMMAND_TIMEOUT_S)
+        part.replace(out)
+    except OSError as exc:
+        raise MontageError(f"could not write the montage output: {exc}") from exc
+    finally:
+        part.unlink(missing_ok=True)
+    return out
