@@ -2,7 +2,7 @@ import pytest
 
 from keira.character import Scene
 from keira.reels.catalog import BASE_TOOLS, Catalog, PlanInvalid, ToolRefused, validate_plan
-from keira.reels.models import Overlay, PlannedScene, ReelPlan, Sound, Step, ToolEntry
+from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound, Step, ToolEntry
 
 
 def tool(name="x", unit="per_call", usd=1.0, verified="2026-11-08"):
@@ -104,7 +104,7 @@ def test_voice_needs_line():
 def test_prev_on_first_step_rejected_but_ok_later():
     with pytest.raises(PlanInvalid, match="prev"):
         check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
-    check(plan([scene(steps=[Step(tool="flux_keyframe"), Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
+    check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"p": "$keyframe:0"}), Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
 
 
 def test_unknown_tool_in_plan_rejected():
@@ -125,3 +125,56 @@ def test_overlay_pointing_to_unknown_scene_rejected():
 def test_keyframe_placeholder_out_of_range_rejected():
     with pytest.raises(PlanInvalid, match="keyframe"):
         check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"p": "$keyframe:1"})])]))
+
+
+def test_plan_with_no_scenes_rejected():
+    with pytest.raises(PlanInvalid, match="no scenes"):
+        check(plan([]))
+
+
+def test_scene_with_no_steps_rejected():
+    with pytest.raises(PlanInvalid, match="no steps"):
+        check(plan([scene(steps=[])]))
+
+
+@pytest.mark.parametrize("dur", [0, -1.0, float("nan")])
+def test_scene_without_a_positive_duration_rejected(dur):
+    with pytest.raises(PlanInvalid, match="duration"):
+        check(plan([scene(dur=dur)]))
+
+
+def test_scene_with_more_than_two_keyframes_rejected():
+    with pytest.raises(PlanInvalid, match="keyframes"):
+        check(plan([scene(keyframes=3)]))
+    check(plan([scene(keyframes=2)]))
+
+
+def test_step_with_no_inputs_rejected():
+    with pytest.raises(PlanInvalid, match="no inputs"):
+        check(plan([scene(steps=[Step(tool="flux_keyframe")])]))
+
+
+@pytest.mark.parametrize("start,end", [(2.0, 2.0), (3.0, 1.0)])
+def test_edit_with_an_empty_span_rejected(start, end):
+    p = plan([scene("a")])
+    p.edits = [Edit(op="trim", scenes=["a"], start_s=start, end_s=end)]
+    with pytest.raises(PlanInvalid, match="end_s"):
+        check(p)
+
+
+def test_edit_without_both_times_is_allowed():
+    p = plan([scene("a")])
+    p.edits = [Edit(op="trim", scenes=["a"], start_s=2.0), Edit(op="reverse", scenes=["a"])]
+    check(p)
+
+
+@pytest.mark.parametrize("start,end", [(2.0, 2.0), (3.0, 1.0)])
+def test_overlay_with_an_empty_span_rejected(start, end):
+    with pytest.raises(PlanInvalid, match="end_s"):
+        check(plan([scene("a")], [Overlay(text="t", scene="a", start_s=start, end_s=end)]))
+
+
+def test_placeholders_are_checked_in_list_shaped_inputs():
+    step = Step(tool="flux_keyframe", inputs=[{"name": "v", "value": "$reference"}])
+    with pytest.raises(PlanInvalid, match="reference"):
+        check(plan([scene(steps=[step])]))

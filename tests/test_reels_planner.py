@@ -1,3 +1,7 @@
+import json
+
+import anthropic
+import pydantic
 import pytest
 
 from fakes import FakeClaude
@@ -371,3 +375,69 @@ def test_estimate_counts_voice_keyframes_and_checks_for_every_scene():
 def test_estimate_charges_per_call_steps_once():
     cat = Catalog([tool("once", unit="per_call", usd=0.5)])
     assert estimate_plan(plan(scene(tool_name="once")), cat) == pytest.approx(KEYFRAME_USD + 0.5 + qa(1, 1))
+
+
+def test_system_prompt_describes_inputs_as_name_value_pairs(fake):
+    assert "list of name/value pairs" in call_system(fake)
+
+
+def test_step_built_from_a_dict_exposes_args():
+    step = Step(tool="t", inputs={"prompt": "walk", "duration": 5, "loop": True})
+    assert [(i.name, i.value) for i in step.inputs] == [("prompt", "walk"), ("duration", 5), ("loop", True)]
+    assert step.args == {"prompt": "walk", "duration": 5, "loop": True}
+
+
+def test_step_without_inputs_has_empty_args():
+    assert Step(tool="t").args == {}
+
+
+def test_duplicate_input_names_are_rejected():
+    with pytest.raises(pydantic.ValidationError, match="duplicate"):
+        Step(tool="t", inputs=[{"name": "a", "value": 1}, {"name": "a", "value": 2}])
+
+
+def _resolve(schema, root):
+    if "$ref" in schema:
+        return root["$defs"][schema["$ref"].rsplit("/", 1)[-1]]
+    return schema
+
+
+def test_wire_schema_lets_claude_fill_step_inputs():
+    # Regression: a dict field became an object with no properties, so Claude could only send empty inputs.
+    root = anthropic.transform_schema(ReelPlan)
+    inputs = _resolve(root["$defs"]["Step"]["properties"]["inputs"], root)
+    assert inputs["type"] == "array"
+    item = _resolve(inputs["items"], root)
+    assert set(item["required"]) >= {"name", "value"}
+
+
+def test_plan_in_the_wire_shape_gives_the_expected_args():
+    wire = {
+        "concept": "c",
+        "trend_mechanic": "t",
+        "sound": {"mode": "none"},
+        "scenes": [
+            {
+                "id": "a",
+                "goal": "g",
+                "duration_s": 5.0,
+                "keyframes": [kf().model_dump()],
+                "steps": [
+                    {
+                        "tool": "kling_i2v",
+                        "inputs": [
+                            {"name": "image_url", "value": "$keyframe:0"},
+                            {"name": "prompt", "value": "she spins"},
+                            {"name": "duration", "value": 5},
+                            {"name": "loop", "value": False},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    parsed = ReelPlan.model_validate_json(json.dumps(wire))
+    assert parsed.scenes[0].steps[0].args == {
+        "image_url": "$keyframe:0", "prompt": "she spins", "duration": 5, "loop": False,
+    }
+    assert estimate_plan(parsed, catalog()) == pytest.approx(KEYFRAME_USD + 0.35 + qa(1, 1))

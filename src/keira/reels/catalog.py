@@ -4,6 +4,9 @@ from keira.config import ENDPOINTS, PRICES_USD, REEL_MAX_SECONDS
 from keira.reels.models import ReelPlan, ToolEntry
 
 
+MAX_KEYFRAMES = 2
+
+
 class ToolRefused(Exception):
     pass
 
@@ -70,7 +73,13 @@ class Catalog:
         return "\n".join(lines)
 
 
+def _span_is_empty(start_s: float | None, end_s: float | None) -> bool:
+    return start_s is not None and end_s is not None and not end_s > start_s
+
+
 def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_sound_guide: bool) -> None:
+    if not plan.scenes:
+        raise PlanInvalid("plan has no scenes")
     total = sum(s.duration_s for s in plan.scenes)
     if total > REEL_MAX_SECONDS:
         raise PlanInvalid(f"plan is {total}s, over the {REEL_MAX_SECONDS}s limit")
@@ -81,17 +90,29 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
     for ov in plan.overlays:
         if ov.scene not in known:
             raise PlanInvalid(f"overlay points to unknown scene: {ov.scene}")
+        if _span_is_empty(ov.start_s, ov.end_s):
+            raise PlanInvalid(f"overlay on scene {ov.scene}: end_s must be after start_s")
     for ed in plan.edits:
         for sid in ed.scenes:
             if sid not in known:
                 raise PlanInvalid(f"edit points to unknown scene: {sid}")
+        if _span_is_empty(ed.start_s, ed.end_s):
+            raise PlanInvalid(f"{ed.op} edit: end_s must be after start_s")
     for scene in plan.scenes:
+        if not scene.duration_s > 0:
+            raise PlanInvalid(f"scene {scene.id}: duration_s must be above 0")
+        if len(scene.keyframes) > MAX_KEYFRAMES:
+            raise PlanInvalid(f"scene {scene.id}: more than {MAX_KEYFRAMES} keyframes")
+        if not scene.steps:
+            raise PlanInvalid(f"scene {scene.id}: no steps")
         for i, step in enumerate(scene.steps):
             try:
                 catalog.get(step.tool)
             except ToolRefused as exc:
                 raise PlanInvalid(f"scene {scene.id}: {exc}") from exc
-            for value in step.inputs.values():
+            if not step.inputs:
+                raise PlanInvalid(f"scene {scene.id}: step {step.tool} has no inputs")
+            for value in step.args.values():
                 if isinstance(value, str):
                     _check_placeholders(value, scene, i, has_reference, has_sound_guide)
 

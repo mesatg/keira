@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from keira.character import Scene
 
@@ -16,10 +16,35 @@ class ToolEntry(BaseModel):
     fallback: str | None = None
 
 
+class StepInput(BaseModel):
+    name: str
+    # May hold placeholders: $keyframe:<i>, $prev, $voice, $reference, $sound_guide.
+    value: str | int | float | bool
+
+
 class Step(BaseModel):
     tool: str
-    # Values may hold placeholders: $keyframe:<i>, $prev, $voice, $reference, $sound_guide.
-    inputs: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    # A list, not a dict: the structured-output schema turns a free-form dict into an object that must stay empty.
+    inputs: list[StepInput] = Field(default_factory=list)
+
+    @field_validator("inputs", mode="before")
+    @classmethod
+    def _inputs_from_dict(cls, value):
+        if isinstance(value, dict):
+            return [{"name": k, "value": v} for k, v in value.items()]
+        return value
+
+    @field_validator("inputs")
+    @classmethod
+    def _unique_names(cls, inputs: list[StepInput]) -> list[StepInput]:
+        names = [i.name for i in inputs]
+        if len(set(names)) != len(names):
+            raise ValueError(f"duplicate input names: {names}")
+        return inputs
+
+    @property
+    def args(self) -> dict[str, str | int | float | bool]:
+        return {i.name: i.value for i in self.inputs}
 
 
 class PlannedScene(BaseModel):

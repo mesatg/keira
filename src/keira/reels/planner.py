@@ -43,10 +43,11 @@ Use these names exactly. Nothing outside this list exists.
 
 WHAT A SCENE CONTAINS
 - id: short and unique. goal: what this scene must achieve; the finished clip is checked against it.
-- duration_s: the scene's length in seconds.
+- duration_s: the scene's length in seconds, above 0.
 - keyframes: 0, 1 or 2 start stills, rendered automatically before the steps run with Keira's face already applied, so never add a step for them. Two keyframes are for a first-to-last-frame transition.
 - line: what Keira says aloud in this scene, if anything. It is voiced automatically before the steps run, so never add a text-to-speech step. Give a scene a line only if {VOICE_TOOL} is in the catalog above. Keep it short and natural: English, as she would really say it, with at most an occasional Korean word.
-- steps: the tools for this scene, run in order. Fill inputs as each tool's note says. A video prompt describes motion and camera only, because the keyframe already fixes how everything looks: one clear action and one camera move per clip.
+- steps: the tools for this scene, run in order. Every scene needs at least one step, so even a scene meant to read as a still runs its keyframe through a tool.
+- inputs of a step: a list of name/value pairs, one for each input the tool's note names, for example name "prompt" with value "she spins toward the lens" and name "image_url" with value "$keyframe:0". Every step needs at least one input and each name appears once. A video prompt describes motion and camera only, because the keyframe already fixes how everything looks: one clear action and one camera move per clip.
 - Input values may use these placeholders: $keyframe:<i> (keyframe number i of this scene, counted from 0), $prev (the output of the previous step of this scene, never on the first step), $voice (the audio of this scene's line, only when it has one), $reference (the reference video, only when the request says one is available), $sound_guide (the sound guide, only when the request says one is available).
 
 SOUND
@@ -58,11 +59,11 @@ MOTION FROM A REFERENCE
 Dance or motion copied from a reference reaches Keira only through $reference, which is always stock or creator-shot footage. Never ask a video model to reproduce a specific choreography from a description. Without a reference, plan movement simple enough to describe in one sentence, or the closest honest version.
 
 EDITS
-edits uses only these operations, on the listed scene ids: trim (start_s, end_s), speed (factor above 1 is faster, below 1 slower), reverse, freeze, split (split screen), cut (hard cut), crossfade, photo_sequence. Times are seconds within the scene. There is no other way to edit.
+edits uses only these operations, on the listed scene ids: trim (start_s, end_s), speed (factor above 1 is faster, below 1 slower), reverse, freeze, split (split screen), cut (hard cut), crossfade, photo_sequence. Times are seconds within the scene, and end_s is always after start_s. There is no other way to edit.
 
 ON-SCREEN TEXT
 - On-screen text exists only as overlays, added in the edit with our own font, so never ask a video model to write text: no captions, titles, labels or letters in a video prompt, and none asked for in a keyframe. Nothing is written on her clothes.
-- Each overlay names a scene and is timed in seconds within it. Her voice: lowercase, at most 40 characters, often 2-6 words, casual, no emoji (the font cannot draw them).
+- Each overlay names a scene and is timed in seconds within it, with end_s after start_s. Her voice: lowercase, at most 40 characters, often 2-6 words, casual, no emoji (the font cannot draw them).
 - Place it where it covers nothing important. When her face fills the upper half of the frame, use "bottom".
 
 KEYFRAMES
@@ -120,7 +121,7 @@ def _request_text(
 
 
 def _step_seconds(step: Step, scene: PlannedScene) -> float:
-    value = step.inputs.get("duration")
+    value = step.args.get("duration")
     if value is None or isinstance(value, bool):
         return scene.duration_s
     try:
