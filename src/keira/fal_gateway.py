@@ -1,6 +1,8 @@
 import json
 import os
 import sys
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,6 +14,17 @@ from keira.config import ENDPOINTS, PRICES_USD, Settings
 
 class GatewayError(Exception):
     pass
+
+
+class GatewayUnknownOutcome(GatewayError):
+    """A request was sent to fal but its outcome could not be read; the catalog price is ledgered."""
+
+    def __init__(self, message: str, request_id: str | None = None):
+        super().__init__(message)
+        self.request_id = request_id
+
+
+POLL_INTERVAL_S = 2.0
 
 
 class FalGateway:
@@ -71,6 +84,108 @@ class FalGateway:
                 f"warning: paid {kind} call ({endpoint}) succeeded but the ledger write failed: {e}",
                 file=sys.stderr,
             )
+        return result
+
+    def _ledger_priced(self, kind: str, endpoint: str, usd: float, extra: dict | None) -> None:
+        entry = {
+            **(extra or {}),
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "kind": kind,
+            "endpoint": endpoint,
+            "usd": usd,
+        }
+        try:
+            self._append_ledger(entry)
+        except OSError as e:
+            print(
+                f"warning: paid {kind} call ({endpoint}) was charged but the ledger write failed: {e}",
+                file=sys.stderr,
+            )
+
+    def _unknown(
+        self, kind: str, endpoint: str, usd: float, extra: dict | None, request_id: str, why: Exception
+    ) -> GatewayUnknownOutcome:
+        self._ledger_priced(kind, endpoint, usd, extra)
+        return GatewayUnknownOutcome(
+            f"fal outcome unknown for {kind} ({endpoint}) request {request_id}: {why}", request_id
+        )
+
+    def _settle_after_wait(
+        self, kind: str, endpoint: str, usd: float, extra: dict | None, request_id: str, outcome: Exception
+    ):
+        """Waiting failed after the request id existed: a job error is free, anything unreadable is charged."""
+        try:
+            status = fal_client.status(endpoint, request_id)
+        except Exception:
+            raise self._unknown(kind, endpoint, usd, extra, request_id, outcome) from outcome
+        if isinstance(status, fal_client.Completed) and status.error:
+            raise GatewayError(f"fal job failed: {status.error}") from outcome
+        raise self._unknown(kind, endpoint, usd, extra, request_id, outcome) from outcome
+
+    def run_priced(
+        self,
+        kind: str,
+        endpoint: str,
+        arguments: dict,
+        usd: float,
+        *,
+        extra: dict | None = None,
+        on_submit: Callable[[str], None] | None = None,
+    ) -> dict:
+        request_ids: list[str] = []
+
+        def on_enqueue(request_id: str) -> None:
+            request_ids.append(request_id)
+            print(f"fal request {endpoint} {request_id}", file=sys.stderr)
+            try:
+                self._append_ledger(
+                    {
+                        **(extra or {}),
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                        "kind": kind,
+                        "endpoint": endpoint,
+                        "event": "enqueued",
+                        "request_id": request_id,
+                    }
+                )
+            except OSError as e:
+                print(f"warning: could not record request id for {kind} ({endpoint}): {e}", file=sys.stderr)
+            if on_submit is not None:
+                try:
+                    on_submit(request_id)
+                except Exception as e:
+                    print(f"warning: on_submit failed for {kind} ({endpoint}): {e}", file=sys.stderr)
+
+        try:
+            result = fal_client.subscribe(
+                endpoint, arguments=arguments, with_logs=False, on_enqueue=on_enqueue
+            )
+        except Exception as e:
+            if not request_ids:
+                raise GatewayError(str(e)) from e
+            self._settle_after_wait(kind, endpoint, usd, extra, request_ids[0], e)
+        self._ledger_priced(kind, endpoint, usd, extra)
+        return result
+
+    def resume_priced(
+        self, kind: str, endpoint: str, request_id: str, usd: float, *, extra: dict | None = None
+    ) -> dict:
+        """Wait for an already submitted request and fetch it; never opens a new request."""
+        try:
+            while True:
+                status = fal_client.status(endpoint, request_id)
+                if isinstance(status, fal_client.Completed):
+                    break
+                time.sleep(POLL_INTERVAL_S)
+        except Exception as e:
+            raise self._unknown(kind, endpoint, usd, extra, request_id, e) from e
+        if status.error:
+            raise GatewayError(f"fal job failed: {status.error}")
+        try:
+            result = fal_client.result(endpoint, request_id)
+        except Exception as e:
+            raise self._unknown(kind, endpoint, usd, extra, request_id, e) from e
+        self._ledger_priced(kind, endpoint, usd, extra)
         return result
 
     def download(self, url: str, dest: Path) -> Path:

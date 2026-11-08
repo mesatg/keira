@@ -39,6 +39,7 @@ class ClaudeGateway:
         content: list[dict] | str,
         schema: type[BaseModel],
         effort: str,
+        extra: dict | None = None,
     ) -> BaseModel:
         try:
             response = self._client.messages.create(
@@ -62,6 +63,7 @@ class ClaudeGateway:
         try:
             self._append_ledger(
                 {
+                    **(extra or {}),
                     "ts": datetime.now(timezone.utc).isoformat(),
                     "service": "anthropic",
                     "kind": kind,

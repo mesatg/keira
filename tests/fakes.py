@@ -16,6 +16,7 @@ class FakeGateway:
         self.results = list(results or [])
         self.fail_on_call = fail_on_call
         self.calls: list[tuple[str, dict]] = []
+        self.priced_calls: list[dict] = []
         self._spent = 0.0
 
     def upload(self, path: Path) -> str:
@@ -27,6 +28,29 @@ class FakeGateway:
         if self.fail_on_call is not None and index == self.fail_on_call:
             raise GatewayError("fake failure")
         self._spent += PRICES_USD[kind]
+        return self.results.pop(0)
+
+    def run_priced(
+        self, kind: str, endpoint: str, arguments: dict, usd: float, *,
+        extra: dict | None = None, on_submit=None,
+    ) -> dict:
+        self.calls.append((kind, arguments))
+        self.priced_calls.append(
+            {"op": "run", "kind": kind, "endpoint": endpoint, "arguments": arguments, "usd": usd, "extra": extra}
+        )
+        if on_submit is not None:
+            on_submit(f"fake-req-{len(self.priced_calls)}")
+        self._spent += usd
+        return self.results.pop(0)
+
+    def resume_priced(
+        self, kind: str, endpoint: str, request_id: str, usd: float, *, extra: dict | None = None
+    ) -> dict:
+        self.calls.append((kind, {"request_id": request_id}))
+        self.priced_calls.append(
+            {"op": "resume", "kind": kind, "endpoint": endpoint, "request_id": request_id, "usd": usd, "extra": extra}
+        )
+        self._spent += usd
         return self.results.pop(0)
 
     def download(self, url: str, dest: Path) -> Path:
@@ -45,9 +69,10 @@ class FakeClaude:
         self.results = list(results or [])
         self.calls: list[dict] = []
 
-    def parse(self, kind: str, *, system: str, content: list[dict] | str, schema: type[BaseModel], effort: str) -> BaseModel:
+    def parse(self, kind: str, *, system: str, content: list[dict] | str, schema: type[BaseModel], effort: str,
+              extra: dict | None = None) -> BaseModel:
         self.calls.append(
-            {"kind": kind, "system": system, "content": content, "schema": schema, "effort": effort}
+            {"kind": kind, "system": system, "content": content, "schema": schema, "effort": effort, "extra": extra}
         )
         result = self.results.pop(0)
         if isinstance(result, Exception):

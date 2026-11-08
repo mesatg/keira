@@ -109,3 +109,166 @@ def test_run_survives_ledger_write_failure(tmp_path, monkeypatch, capsys):
     assert g.run("reference_edit", {}) == {"ok": 1}
     err = capsys.readouterr().err
     assert "warning" in err and "reference_edit" in err and "fal-ai/flux-pro/kontext" in err
+
+
+# --- priced calls (reels) ---
+
+import fal_client  # noqa: E402
+
+from keira.budget import spent_for  # noqa: E402
+from keira.fal_gateway import GatewayUnknownOutcome  # noqa: E402
+
+
+def _rows(tmp_path):
+    p = tmp_path / "ledger.jsonl"
+    if not p.exists():
+        return []
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
+
+
+def _gw(tmp_path):
+    return FalGateway(Settings(fal_key="x", data_dir=tmp_path))
+
+
+def test_run_priced_ledgers_given_price_and_reel_id(monkeypatch, tmp_path):
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        return {"video": {"url": "u"}}
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    out = _gw(tmp_path).run_priced("reels_video", "fal-ai/x", {"p": 1}, 1.23, extra={"reel_id": "r1"})
+    assert out == {"video": {"url": "u"}}
+    rows = _rows(tmp_path)
+    assert rows[0]["event"] == "enqueued" and rows[0]["request_id"] == "req-1" and rows[0]["reel_id"] == "r1"
+    assert rows[1]["usd"] == 1.23 and rows[1]["endpoint"] == "fal-ai/x" and rows[1]["reel_id"] == "r1"
+    assert rows[1]["kind"] == "reels_video" and "event" not in rows[1]
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.23)
+
+
+def test_run_priced_reports_request_id_before_waiting(monkeypatch, tmp_path):
+    seen = []
+
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-9")
+        assert seen == ["req-9"]
+        return {}
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    _gw(tmp_path).run_priced("reels_video", "e", {}, 1.0, on_submit=seen.append)
+    assert seen == ["req-9"]
+
+
+def test_resume_priced_sends_no_new_request(monkeypatch, tmp_path):
+    def no_sub(*a, **k):
+        raise AssertionError("subscribe must not be called on resume")
+
+    monkeypatch.setattr("fal_client.subscribe", no_sub)
+    monkeypatch.setattr("fal_client.submit", no_sub)
+    monkeypatch.setattr("fal_client.status", lambda ep, rid, **k: fal_client.Completed(logs=None, metrics={}))
+    monkeypatch.setattr("fal_client.result", lambda ep, rid: {"ok": 1})
+    out = _gw(tmp_path).resume_priced("reels_video", "e", "req-1", 2.0, extra={"reel_id": "r1"})
+    assert out == {"ok": 1}
+    rows = _rows(tmp_path)
+    assert len(rows) == 1 and rows[0]["usd"] == 2.0 and rows[0]["reel_id"] == "r1"
+
+
+def test_resume_priced_waits_through_queue(monkeypatch, tmp_path):
+    states = iter([fal_client.Queued(position=1), fal_client.InProgress(logs=None),
+                   fal_client.Completed(logs=None, metrics={})])
+    monkeypatch.setattr("fal_client.status", lambda ep, rid, **k: next(states))
+    monkeypatch.setattr("fal_client.result", lambda ep, rid: {"ok": 1})
+    monkeypatch.setattr("keira.fal_gateway.time.sleep", lambda s: None)
+    assert _gw(tmp_path).resume_priced("k", "e", "r", 1.0) == {"ok": 1}
+
+
+def test_failed_submit_is_not_charged(monkeypatch, tmp_path):
+    def boom(*a, **k):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr("fal_client.subscribe", boom)
+    with pytest.raises(GatewayError, match="refused") as ei:
+        _gw(tmp_path).run_priced("reels_video", "e", {}, 1.0, extra={"reel_id": "r1"})
+    assert not isinstance(ei.value, GatewayUnknownOutcome)
+    assert _rows(tmp_path) == []
+
+
+def test_lost_result_after_submit_is_charged(monkeypatch, tmp_path):
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        raise TimeoutError("lost")
+
+    def bad_status(*a, **k):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    monkeypatch.setattr("fal_client.status", bad_status)
+    with pytest.raises(GatewayUnknownOutcome):
+        _gw(tmp_path).run_priced("reels_video", "e", {}, 1.5, extra={"reel_id": "r1"})
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.5)
+
+
+def test_definite_job_error_after_submit_is_not_charged(monkeypatch, tmp_path):
+    def sub(ep, arguments, on_enqueue=None, **kw):
+        on_enqueue("req-1")
+        raise RuntimeError("job failed")
+
+    monkeypatch.setattr("fal_client.subscribe", sub)
+    monkeypatch.setattr(
+        "fal_client.status", lambda ep, rid, **k: fal_client.Completed(logs=None, metrics={}, error="bad input")
+    )
+    with pytest.raises(GatewayError, match="bad input") as ei:
+        _gw(tmp_path).run_priced("reels_video", "e", {}, 1.5, extra={"reel_id": "r1"})
+    assert not isinstance(ei.value, GatewayUnknownOutcome)
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == 0.0
+
+
+def test_resume_priced_job_error_not_charged_and_lost_result_charged(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "fal_client.status", lambda ep, rid, **k: fal_client.Completed(logs=None, metrics={}, error="nope")
+    )
+    with pytest.raises(GatewayError, match="nope"):
+        _gw(tmp_path).resume_priced("k", "e", "r", 1.0, extra={"reel_id": "r1"})
+    assert _rows(tmp_path) == []
+
+    monkeypatch.setattr("fal_client.status", lambda ep, rid, **k: fal_client.Completed(logs=None, metrics={}))
+
+    def bad(*a, **k):
+        raise ConnectionError("x")
+
+    monkeypatch.setattr("fal_client.result", bad)
+    with pytest.raises(GatewayUnknownOutcome):
+        _gw(tmp_path).resume_priced("k", "e", "r", 1.0, extra={"reel_id": "r1"})
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)
+
+
+def test_resume_priced_malformed_status_is_unknown_and_charged(monkeypatch, tmp_path):
+    def bad(*a, **k):
+        raise ValueError("Unknown status: WAT")
+
+    monkeypatch.setattr("fal_client.status", bad)
+    with pytest.raises(GatewayUnknownOutcome):
+        _gw(tmp_path).resume_priced("k", "e", "r", 1.0, extra={"reel_id": "r1"})
+    assert spent_for(tmp_path / "ledger.jsonl", "r1") == pytest.approx(1.0)
+
+
+def test_existing_run_unchanged(monkeypatch, tmp_path):
+    monkeypatch.setattr("fal_client.subscribe", lambda ep, arguments, **kw: {"images": []})
+    _gw(tmp_path).run("reference_edit", {"prompt": "p"})
+    row = _rows(tmp_path)[0]
+    assert set(row) == {"ts", "kind", "endpoint", "usd"} and row["usd"] == 0.04
+
+
+def test_spent_for_sums_only_that_reel(tmp_path):
+    p = tmp_path / "ledger.jsonl"
+    rows = [
+        {"ts": "t", "kind": "reels_video", "usd": 1.0, "reel_id": "a"},
+        {"ts": "t", "kind": "reels_plan", "usd": 0.5, "reel_id": "a", "service": "anthropic"},
+        {"ts": "t", "kind": "reels_video", "usd": 9.0, "reel_id": "b"},
+        {"ts": "t", "kind": "reels_video", "event": "enqueued", "request_id": "r", "reel_id": "a", "usd": 7.0},
+        {"ts": "t", "kind": "video", "usd": 3.0},
+    ]
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n[1]\n"
+                 + json.dumps({"reel_id": "a", "usd": "bad"}) + "\n", encoding="utf-8")
+    assert spent_for(p, "a") == pytest.approx(1.5)
+    assert spent_for(p, "zzz") == 0.0
+    assert spent_for(tmp_path / "missing.jsonl", "a") == 0.0

@@ -114,3 +114,11 @@ def test_ledger_write_failure_warns_not_raises(tmp_path, monkeypatch, capsys):
     assert gw.parse("qa", system="s", content="u", schema=Echo, effort="low").text == "hi"
     err = capsys.readouterr().err
     assert "warning" in err
+
+
+def test_claude_extra_lands_in_ledger(tmp_path, monkeypatch):
+    gw = _gw(tmp_path)
+    _patch(gw, monkeypatch, _resp())
+    gw.parse("reels_plan", system="s", content="u", schema=Echo, effort="low", extra={"reel_id": "r1"})
+    line = _last_line(tmp_path)
+    assert line["reel_id"] == "r1" and line["kind"] == "reels_plan" and line["service"] == "anthropic"

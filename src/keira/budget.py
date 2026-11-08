@@ -84,3 +84,22 @@ class BudgetGuard:
             f"⚠️ Aylık harcama ${spent:.2f} — {self.warn_at:.0f} $ uyarı sınırı aşıldı "
             f"(limit {self.monthly_limit:.0f} $)."
         )
+
+
+def spent_for(ledger_path: Path, reel_id: str) -> float:
+    """Total spend of the ledger rows tagged with reel_id (fal and Claude); enqueued rows never count."""
+    path = Path(ledger_path)
+    if not path.exists():
+        return 0.0
+    total = 0.0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("event") == "enqueued":
+                continue
+            if row.get("reel_id") != reel_id or "usd" not in row:
+                continue
+            total += float(row["usd"])
+        except (ValueError, TypeError):
+            continue
+    return total
