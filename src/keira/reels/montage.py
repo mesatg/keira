@@ -4,14 +4,18 @@ The work is simple separate passes: one normalised intermediate per scene, one f
 (split, photo sequence, crossfade chain), then a concat of those into the output.
 """
 
+import contextlib
 import json
+import math
 import re
 import subprocess
 import textwrap
+from collections.abc import Container
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from keira.compose import FONT_FILE, FONT_SIZE, renderable
+from keira.config import REEL_MAX_SECONDS
 from keira.reels.models import Overlay, PlannedScene, ReelPlan
 
 WIDTH = 1080
@@ -27,6 +31,9 @@ SCENE_OPS = {"trim", "speed", "reverse", "freeze"}
 COMPOSITE_OPS = {"split", "photo_sequence"}
 MULTI_SCENE_OPS = COMPOSITE_OPS | {"crossfade"}
 
+SPEED_MIN = 0.25
+SPEED_MAX = 4.0
+VOICE_OVERRUN_S = 0.05
 CROSSFADE_S = 0.5
 PHOTO_HOLD_S = 0.4
 OVERLAY_WRAP_CHARS = 26
@@ -53,7 +60,6 @@ class _Recipe:
     end: float
     length: float
     video: list[str] = field(default_factory=list)
-    audio: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -95,19 +101,6 @@ def _filter_path(path: Path) -> str:
     return re.sub(r"([\\'\[\],;])", r"\\\1", option_level)
 
 
-def _atempo(factor: float) -> list[str]:
-    """atempo only takes 0.5-2.0 reliably across ffmpeg versions, so larger changes are chained."""
-    filters = []
-    while factor > 2:
-        filters.append("atempo=2")
-        factor /= 2
-    while factor < 0.5:
-        filters.append("atempo=0.5")
-        factor /= 0.5
-    filters.append(f"atempo={factor:g}")
-    return filters
-
-
 def _recipe(scene: PlannedScene, plan: ReelPlan) -> _Recipe:
     edits = [e for e in plan.edits if e.op in SCENE_OPS and scene.id in e.scenes]
     trims = [e for e in edits if e.op == "trim"]
@@ -117,20 +110,22 @@ def _recipe(scene: PlannedScene, plan: ReelPlan) -> _Recipe:
     if trims:
         start = trims[0].start_s if trims[0].start_s is not None else start
         end = trims[0].end_s if trims[0].end_s is not None else end
-    if not 0 <= start < end:
-        raise MontageError(f"trim on scene {scene.id} needs 0 <= start_s < end_s, got {start}..{end}")
+    if not 0 <= start < end <= scene.duration_s:
+        raise MontageError(
+            f"trim on scene {scene.id} needs 0 <= start_s < end_s <= {scene.duration_s}, got {start}..{end}"
+        )
 
     recipe = _Recipe(start=start, end=end, length=end - start)
     for edit in edits:
         if edit.op == "speed":
-            if edit.factor is None or edit.factor <= 0:
-                raise MontageError(f"speed on scene {scene.id} needs a positive factor, got {edit.factor}")
+            if edit.factor is None or not math.isfinite(edit.factor) or not SPEED_MIN <= edit.factor <= SPEED_MAX:
+                raise MontageError(
+                    f"speed on scene {scene.id} needs a factor from {SPEED_MIN} to {SPEED_MAX}, got {edit.factor}"
+                )
             recipe.video += [f"setpts=PTS/{edit.factor:g}", f"fps={FPS}"]
-            recipe.audio += _atempo(edit.factor)
             recipe.length /= edit.factor
         elif edit.op == "reverse":
             recipe.video.append("reverse")
-            recipe.audio.append("areverse")
         elif edit.op == "freeze":
             hold_from = edit.start_s if edit.start_s is not None else 0.0
             hold_to = min(edit.end_s, recipe.length) if edit.end_s is not None else recipe.length
@@ -144,12 +139,15 @@ def _recipe(scene: PlannedScene, plan: ReelPlan) -> _Recipe:
     return recipe
 
 
-def _layout(plan: ReelPlan, clips: dict[str, Path]) -> _Layout:
-    """Validate the plan against its clips and work out the timeline, without touching ffmpeg."""
-    order = [s.id for s in plan.scenes]
-    missing = [sid for sid in order if sid not in clips]
+def _require_clips(plan: ReelPlan, clips: dict[str, Path]) -> None:
+    missing = [s.id for s in plan.scenes if s.id not in clips]
     if missing:
         raise MontageError(f"no clip for scenes: {missing}")
+
+
+def _layout(plan: ReelPlan) -> _Layout:
+    """Validate the plan's edits and work out the timeline; needs neither clips nor ffmpeg."""
+    order = [s.id for s in plan.scenes]
     known = set(order)
     for edit in plan.edits:
         unknown = [sid for sid in edit.scenes if sid not in known]
@@ -188,17 +186,42 @@ def _layout(plan: ReelPlan, clips: dict[str, Path]) -> _Layout:
     return _Layout({s.id: _recipe(s, plan) for s in plan.scenes}, blocks, links)
 
 
-def _scene_lengths(layout: _Layout, voice: dict[str, Path]) -> dict[str, float]:
+def _scene_lengths(
+    layout: _Layout, voiced: Container[str], voice_seconds: dict[str, float] | None = None
+) -> dict[str, float]:
     lengths = {sid: recipe.length for sid, recipe in layout.recipes.items()}
+    for sid, seconds in (voice_seconds or {}).items():
+        if sid in lengths and seconds > lengths[sid] + VOICE_OVERRUN_S:  # a line is never cut: the scene waits for it
+            lengths[sid] = seconds
     for block in layout.blocks:
         if block.kind == "split":
             longest = max(lengths[sid] for sid in block.scenes)
             lengths.update(dict.fromkeys(block.scenes, longest))
         elif block.kind == "photo_sequence":
             for sid in block.scenes:
-                if sid not in voice:  # a voiced photo stays up for its line
+                if sid not in voiced:  # a voiced photo stays up for its line
                     lengths[sid] = min(lengths[sid], PHOTO_HOLD_S)
     return lengths
+
+
+def _block_seconds(block: _Block, lengths: dict[str, float]) -> float:
+    members = [lengths[sid] for sid in block.scenes]
+    return max(members) if block.kind == "split" else sum(members)
+
+
+def _fade_seconds(left: float, right: float) -> float:
+    # At most half of either side, so a segment crossfaded at both ends still fits.
+    return min(CROSSFADE_S, left / 2, right / 2)
+
+
+def validate_structure(plan: ReelPlan) -> None:
+    """Every check on the plan's edits that needs no clip, so a bad plan is refused before anything is paid for."""
+    layout = _layout(plan)
+    lengths = _scene_lengths(layout, {s.id for s in plan.scenes if s.line})
+    seconds = [_block_seconds(block, lengths) for block in layout.blocks]
+    total = sum(seconds) - sum(_fade_seconds(seconds[i], seconds[i + 1]) for i in layout.links)
+    if total > REEL_MAX_SECONDS:
+        raise MontageError(f"reel is {total:.1f}s after its edits, over the {REEL_MAX_SECONDS}s limit")
 
 
 def _cell_height(count: int) -> int:
@@ -261,7 +284,6 @@ def _ffmpeg(inputs: list[str], graph: str, maps: list[str], target: Path, *extra
 def _scene_command(
     clip: Path,
     voice: Path | None,
-    native_audio: bool,
     recipe: _Recipe,
     length: float,
     first_frame_only: bool,
@@ -294,19 +316,14 @@ def _scene_command(
         "format=yuv420p",
     ]
 
-    audio: list[str] = []
+    # The only sound in a reel is her own voice: anything a clip carries is dropped.
     if voice is not None:
         inputs += ["-i", str(voice)]
-        source = "[1:a]"
-    elif native_audio:
-        source = "[0:a]"
-        audio += [f"atrim=start={_num(recipe.start)}:end={_num(recipe.end)}", "asetpts=PTS-STARTPTS", *recipe.audio]
     else:
         inputs += ["-f", "lavfi", "-t", span, "-i", f"anullsrc=r={SAMPLE_RATE}:cl=stereo"]
-        source = "[1:a]"
-    audio += [AUDIO_FORMAT, "apad", f"atrim=duration={span}", "asetpts=PTS-STARTPTS"]
+    audio = [AUDIO_FORMAT, "apad", f"atrim=duration={span}", "asetpts=PTS-STARTPTS"]
 
-    graph = f"[0:v]{','.join(video)}[v];{source}{','.join(audio)}[a]"
+    graph = f"[0:v]{','.join(video)}[v];[1:a]{','.join(audio)}[a]"
     return _ffmpeg(inputs, graph, ["-map", "[v]", "-map", "[a]"], target)
 
 
@@ -343,8 +360,7 @@ def _crossfade_command(segments: list[_Segment], target: Path) -> list[str]:
     video, audio = "[0:v]", "[0:a]"
     running = segments[0].duration
     for i in range(1, len(segments)):
-        # At most half of either side, so a segment crossfaded at both ends still fits.
-        fade = min(CROSSFADE_S, segments[i - 1].duration / 2, segments[i].duration / 2)
+        fade = _fade_seconds(segments[i - 1].duration, segments[i].duration)
         offset = running - fade
         parts.append(f"{video}[{i}:v]xfade=transition=fade:duration={_num(fade)}:offset={_num(offset)}[v{i}]")
         parts.append(f"{audio}[{i}:a]acrossfade=d={_num(fade)}[a{i}]")
@@ -360,18 +376,18 @@ def build_commands(
     workdir: Path,
     out: Path,
     *,
-    audio_clips: set[str] | None = None,
+    voice_seconds: dict[str, float] | None = None,
 ) -> list[list[str]]:
     """Every ffmpeg pass in order. The last one writes `<out stem>.part.mp4`; run_montage moves it onto out.
 
-    audio_clips holds the scene ids whose clip has an audio stream (None: treat them all as silent).
+    voice_seconds holds the measured length of each voice line; a scene shorter than its line is extended.
     Overlay text files are written to workdir here.
     """
-    layout = _layout(plan, clips)
+    _require_clips(plan, clips)
+    layout = _layout(plan)
     workdir.mkdir(parents=True, exist_ok=True)
-    lengths = _scene_lengths(layout, voice)
+    lengths = _scene_lengths(layout, voice, voice_seconds)
     bands = _split_bands(layout)
-    with_audio = audio_clips or set()
     photo_scenes = {sid for b in layout.blocks if b.kind == "photo_sequence" for sid in b.scenes}
 
     numbered_overlays = list(enumerate(plan.overlays))
@@ -388,7 +404,6 @@ def build_commands(
             _scene_command(
                 clips[scene.id],
                 voice.get(scene.id),
-                scene.id in with_audio and scene.id not in voice and not _is_still(clips[scene.id]),
                 layout.recipes[scene.id],
                 lengths[scene.id],
                 scene.id in photo_scenes,
@@ -406,10 +421,9 @@ def build_commands(
         target = workdir / f"block_{n:03d}.mp4"
         if block.kind == "split":
             commands.append(_split_command(members, target))
-            segments.append(_Segment(target, max(lengths[sid] for sid in block.scenes)))
         else:
             commands.append(_concat_command(members, target))
-            segments.append(_Segment(target, sum(lengths[sid] for sid in block.scenes)))
+        segments.append(_Segment(target, _block_seconds(block, lengths)))
 
     timeline: list[Path] = []
     first = 0
@@ -441,12 +455,19 @@ def _call(argv: list[str], run, timeout: int) -> subprocess.CompletedProcess:
     return result
 
 
-def probe(path: Path, *, run=subprocess.run) -> dict:
-    """Facts about a media file: width, height, fps, duration, has_audio."""
+def _ffprobe(path: Path, run) -> dict:
     argv = ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(path)]
     result = _call(argv, run, PROBE_TIMEOUT_S)
     try:
-        data = json.loads(result.stdout)
+        return json.loads(result.stdout)
+    except (ValueError, TypeError) as exc:
+        raise MontageError(f"could not read ffprobe output for {path.name}: {exc!r}") from exc
+
+
+def probe(path: Path, *, run=subprocess.run) -> dict:
+    """Facts about a video file: width, height, fps, duration, has_audio."""
+    data = _ffprobe(path, run)
+    try:
         streams = data["streams"]
         video = next(s for s in streams if s["codec_type"] == "video")
         numerator, denominator = video["r_frame_rate"].split("/")
@@ -461,6 +482,14 @@ def probe(path: Path, *, run=subprocess.run) -> dict:
         raise MontageError(f"could not read ffprobe output for {path.name}: {exc!r}") from exc
 
 
+def _voice_seconds(path: Path, run) -> float:
+    data = _ffprobe(path, run)
+    try:
+        return float(data["format"]["duration"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise MontageError(f"could not read the length of {path.name}: {exc!r}") from exc
+
+
 def run_montage(
     plan: ReelPlan,
     clips: dict[str, Path],
@@ -470,21 +499,19 @@ def run_montage(
     *,
     run=subprocess.run,
 ) -> Path:
-    _layout(plan, clips)  # a bad plan fails before any ffmpeg or ffprobe call
-    audio_clips = {
-        s.id
-        for s in plan.scenes
-        if s.id not in voice and not _is_still(clips[s.id]) and probe(clips[s.id], run=run)["has_audio"]
-    }
-    commands = build_commands(plan, clips, voice, workdir, out, audio_clips=audio_clips)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    _require_clips(plan, clips)
+    validate_structure(plan)  # a bad plan fails before any ffmpeg or ffprobe call
     part = _part_path(out)
     try:
+        voice_seconds = {s.id: _voice_seconds(voice[s.id], run) for s in plan.scenes if s.id in voice}
+        commands = build_commands(plan, clips, voice, workdir, out, voice_seconds=voice_seconds)
+        out.parent.mkdir(parents=True, exist_ok=True)
         for argv in commands:
             _call(argv, run, COMMAND_TIMEOUT_S)
         part.replace(out)
     except OSError as exc:
         raise MontageError(f"could not write the montage output: {exc}") from exc
     finally:
-        part.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # e.g. the output folder could not be created at all
+            part.unlink(missing_ok=True)
     return out

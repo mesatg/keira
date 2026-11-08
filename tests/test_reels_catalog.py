@@ -24,9 +24,14 @@ def scene(sid="a", dur=5.0, steps=None, line=None, keyframes=1):
     )
 
 
-def plan(scenes, overlays=None):
+def plan(scenes, overlays=None, edits=None):
     return ReelPlan(
-        concept="c", trend_mechanic="t", sound=Sound(mode="none"), scenes=scenes, overlays=overlays or []
+        concept="c",
+        trend_mechanic="t",
+        sound=Sound(mode="none"),
+        scenes=scenes,
+        overlays=overlays or [],
+        edits=edits or [],
     )
 
 
@@ -187,3 +192,58 @@ def test_placeholders_are_checked_in_list_shaped_inputs():
     step = Step(tool="flux_keyframe", inputs=[{"name": "v", "value": "$reference"}])
     with pytest.raises(PlanInvalid, match="reference"):
         check(plan([scene(steps=[step])]))
+
+
+ABC = ["a", "b", "c"]
+
+
+@pytest.mark.parametrize(
+    "edits,match",
+    [
+        ([Edit(op="crossfade", scenes=["a", "c"])], "adjacent"),
+        ([Edit(op="split", scenes=["a"])], "split"),
+        ([Edit(op="crossfade", scenes=["a"])], "crossfade"),
+        ([Edit(op="photo_sequence", scenes=["a"])], "photo_sequence"),
+        ([Edit(op="split", scenes=["a", "b"]), Edit(op="photo_sequence", scenes=["b", "c"])], "scene b"),
+        ([Edit(op="trim", scenes=["a"], end_s=1.0), Edit(op="trim", scenes=["a"], end_s=2.0)], "trim"),
+        ([Edit(op="trim", scenes=["a"], start_s=1.0, end_s=5.5)], "trim"),
+        ([Edit(op="speed", scenes=["a"])], "speed"),
+        ([Edit(op="speed", scenes=["a"], factor=0)], "speed"),
+        ([Edit(op="speed", scenes=["a"], factor=0.24)], "speed"),
+        ([Edit(op="speed", scenes=["a"], factor=4.1)], "speed"),
+        ([Edit(op="speed", scenes=["a"], factor=float("nan"))], "speed"),
+        ([Edit(op="speed", scenes=["a"], factor=float("inf"))], "speed"),
+        ([Edit(op="freeze", scenes=["a"], start_s=5.0)], "freeze"),
+    ],
+)
+def test_structural_edit_errors_are_rejected_at_plan_time(edits, match):
+    with pytest.raises(PlanInvalid, match=match):
+        check(plan([scene(s) for s in ABC], edits=edits))
+
+
+def test_post_edit_length_over_the_limit_is_rejected_at_plan_time():
+    scenes = [scene(f"s{i}") for i in range(11)]  # 55 s as planned, 70 s once s0 is slowed
+    with pytest.raises(PlanInvalid, match="60"):
+        check(plan(scenes, edits=[Edit(op="speed", scenes=["s0"], factor=0.25)]))
+
+
+def test_post_edit_length_counts_crossfade_overlap():
+    scenes = [scene(f"s{i}") for i in range(12)]  # 60.26 s slowed, 59.76 s after the crossfade
+    edits = [Edit(op="speed", scenes=["s0"], factor=0.95), Edit(op="crossfade", scenes=["s0", "s1"])]
+    check(plan(scenes, edits=edits))
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        [Edit(op="speed", scenes=["a"], factor=0.25)],
+        [Edit(op="speed", scenes=["a"], factor=4)],
+        [Edit(op="trim", scenes=["a"], start_s=1.0, end_s=5.0)],
+        [Edit(op="crossfade", scenes=["a", "b", "c"])],
+        [Edit(op="split", scenes=["a", "b"]), Edit(op="crossfade", scenes=["b", "c"])],
+        [Edit(op="photo_sequence", scenes=["a", "b"]), Edit(op="cut", scenes=["b", "c"])],
+        [Edit(op="freeze", scenes=["a"], start_s=1.0, end_s=2.0)],
+    ],
+)
+def test_sound_structures_pass_plan_validation(edits):
+    check(plan([scene(s) for s in ABC], edits=edits))

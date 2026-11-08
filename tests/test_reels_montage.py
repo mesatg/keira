@@ -7,7 +7,7 @@ from typing import get_args
 import pytest
 
 from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound
-from keira.reels.montage import MontageError, build_commands, probe, run_montage
+from keira.reels.montage import MontageError, build_commands, probe, run_montage, validate_structure
 
 OUT = Path("out/final.mp4")
 CLIPS = {"s1": Path("clips/s1.mp4"), "s2": Path("clips/s2.mp4"), "s3": Path("clips/s3.mp4")}
@@ -74,6 +74,8 @@ class FakeRun:
             streams = [{"codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"}]
             if self.has_audio:
                 streams.append({"codec_type": "audio"})
+            if argv[-1].endswith(".mp3"):
+                streams = [{"codec_type": "audio"}]
             body = json.dumps({"streams": streams, "format": {"duration": "5.5"}})
             return subprocess.CompletedProcess(argv, 0, stdout=body, stderr="")
         if self.returncode == 0:
@@ -225,19 +227,65 @@ def test_clip_without_audio_gets_silent_track(tmp_path):
     assert "[0:a]" not in graph(argv)
 
 
-def test_voice_replaces_native_clip_audio(tmp_path):
+def test_voice_is_the_scene_audio(tmp_path):
     voice = {"s1": Path("voice/s1.mp3")}
-    argv = build_commands(make_plan(), CLIPS, voice, tmp_path, OUT, audio_clips={"s1"})[0]
+    argv = build_commands(make_plan(), CLIPS, voice, tmp_path, OUT)[0]
     assert str(voice["s1"]) in argv
     assert "[1:a]" in graph(argv)
     assert "[0:a]" not in graph(argv)
     assert "anullsrc" not in " ".join(argv)
 
 
-def test_native_audio_kept_only_without_voice(tmp_path):
-    argv = build_commands(make_plan(), CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0]
-    assert "[0:a]" in graph(argv)
-    assert "anullsrc" not in " ".join(argv)
+def test_clip_audio_never_reaches_the_montage_even_when_the_clip_has_some(tmp_path):
+    edits = [Edit(op="speed", scenes=["s1"], factor=2.0), Edit(op="reverse", scenes=["s1"])]
+    fake = FakeRun(has_audio=True)
+    run_montage(make_plan(edits=edits), CLIPS, {"s2": Path("v.mp3")}, tmp_path / "w", tmp_path / "o.mp4", run=fake)
+    joined = " ".join(flatten(fake.ffmpeg_calls))
+    for argv in fake.ffmpeg_calls[:3]:
+        assert "[0:a]" not in graph(argv)
+    assert "atempo" not in joined
+    assert "areverse" not in joined
+    assert [c[-1] for c in fake.calls if c[0] == "ffprobe"] == ["v.mp3"]  # clips are not probed for audio
+
+
+def test_long_voice_line_extends_the_scene_by_holding_the_last_frame(tmp_path):
+    voice = {"s1": Path("v.mp3")}
+    text = graph(build_commands(make_plan(), CLIPS, voice, tmp_path, OUT, voice_seconds={"s1": 4.2})[0])
+    assert "tpad=stop_mode=clone:stop_duration=4.200,trim=duration=4.200" in text
+    assert "atrim=duration=4.200" in text
+
+
+def test_voice_line_extends_past_the_post_edit_length(tmp_path):
+    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=2.0)])
+    voice = {"s1": Path("v.mp3")}
+    text = graph(build_commands(plan, CLIPS, voice, tmp_path, OUT, voice_seconds={"s1": 2.0})[0])
+    assert "trim=duration=2.000" in text
+
+
+@pytest.mark.parametrize("seconds", [1.0, 3.0, 3.05])
+def test_voice_line_that_fits_changes_nothing(tmp_path, seconds):
+    voice = {"s1": Path("v.mp3")}
+    fitted = build_commands(make_plan(), CLIPS, voice, tmp_path, OUT, voice_seconds={"s1": seconds})
+    assert fitted == build_commands(make_plan(), CLIPS, voice, tmp_path, OUT)
+
+
+def test_crossfade_offset_follows_an_extended_line(tmp_path):
+    plan = make_plan(edits=[Edit(op="crossfade", scenes=["s1", "s2"])])
+    commands = build_commands(plan, CLIPS, {"s1": Path("v.mp3")}, tmp_path, OUT, voice_seconds={"s1": 4.0})
+    assert "offset=3.500" in graph(commands[3])
+
+
+def test_split_is_as_long_as_an_extended_line(tmp_path):
+    plan = make_plan(edits=[Edit(op="split", scenes=["s1", "s2"])])
+    commands = build_commands(plan, CLIPS, {"s1": Path("v.mp3")}, tmp_path, OUT, voice_seconds={"s1": 4.0})
+    assert "trim=duration=4.000" in graph(commands[1])
+
+
+def test_run_montage_measures_each_voice_file(tmp_path):
+    fake = FakeRun()  # voice files answer 5.5 s, with an audio stream only
+    run_montage(make_plan(), CLIPS, {"s1": Path("v.mp3")}, tmp_path / "w", tmp_path / "o.mp4", run=fake)
+    assert "atrim=duration=5.500" in graph(fake.ffmpeg_calls[0])
+    assert "atrim=duration=3.000" in graph(fake.ffmpeg_calls[1])
 
 
 def test_scene_audio_is_uniform_for_concat(tmp_path):
@@ -311,9 +359,7 @@ def test_edit_naming_unknown_scene_raises(tmp_path, op):
 
 def test_trim_sets_scene_length(tmp_path):
     plan = make_plan(edits=[Edit(op="trim", scenes=["s1"], start_s=1.0, end_s=2.5)])
-    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
-    assert "trim=duration=1.500" in text
-    assert "atrim=start=1.000:end=2.500" in text
+    assert "trim=duration=1.500" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[0])
 
 
 def test_second_trim_on_a_scene_raises(tmp_path):
@@ -328,30 +374,17 @@ def test_trim_with_end_before_start_raises(tmp_path):
         build_commands(plan, CLIPS, {}, tmp_path, OUT)
 
 
-def test_speed_changes_length_and_native_audio_tempo(tmp_path):
-    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=2.0)])
-    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
-    assert "trim=duration=1.500" in text
-    assert "atempo=2" in text
+@pytest.mark.parametrize("factor,length", [(2.0, "1.500"), (0.25, "12.000"), (4.0, "0.750")])
+def test_speed_changes_length(tmp_path, factor, length):
+    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=factor)])
+    assert f"trim=duration={length}" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[0])
 
 
-def test_extreme_speed_chains_atempo_inside_its_range(tmp_path):
-    plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=0.25)])
-    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
-    assert "atempo=0.5,atempo=0.5" in text
-    assert "trim=duration=12.000" in text
-
-
-@pytest.mark.parametrize("factor", [None, 0, -1])
-def test_speed_needs_positive_factor(tmp_path, factor):
+@pytest.mark.parametrize("factor", [None, 0, -1, 0.24, 4.1, float("nan"), float("inf")])
+def test_speed_needs_a_factor_in_range(tmp_path, factor):
     plan = make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=factor)])
     with pytest.raises(MontageError, match="speed"):
         build_commands(plan, CLIPS, {}, tmp_path, OUT)
-
-
-def test_reverse_applies_to_native_audio_too(tmp_path):
-    plan = make_plan(edits=[Edit(op="reverse", scenes=["s1"])])
-    assert "areverse" in graph(build_commands(plan, CLIPS, {}, tmp_path, OUT, audio_clips={"s1"})[0])
 
 
 def test_freeze_keeps_scene_length(tmp_path):
@@ -452,6 +485,18 @@ def test_multi_scene_op_needs_two_scenes(tmp_path, op):
         build_commands(make_plan(edits=[Edit(op=op, scenes=["s1"])]), CLIPS, {}, tmp_path, OUT)
 
 
+def test_validate_structure_needs_no_clips():
+    validate_structure(make_plan(edits=[Edit(op="split", scenes=["s1", "s2"])]))
+    with pytest.raises(MontageError, match="adjacent"):
+        validate_structure(make_plan(edits=[Edit(op="crossfade", scenes=["s1", "s3"])]))
+
+
+def test_trim_past_the_scene_raises(tmp_path):
+    plan = make_plan(edits=[Edit(op="trim", scenes=["s1"], start_s=1.0, end_s=3.5)])
+    with pytest.raises(MontageError, match="trim"):
+        build_commands(plan, CLIPS, {}, tmp_path, OUT)
+
+
 def test_scene_cannot_join_two_composites(tmp_path):
     plan = make_plan(
         edits=[Edit(op="split", scenes=["s1", "s2"]), Edit(op="photo_sequence", scenes=["s2", "s3"])]
@@ -473,19 +518,18 @@ def test_run_montage_writes_atomically_with_timeout_and_no_shell(tmp_path):
     assert ffmpeg_kwargs and all(k["timeout"] == 300 and not k.get("shell") for k in ffmpeg_kwargs)
 
 
-def test_run_montage_probes_for_native_audio(tmp_path):
-    fake = FakeRun(has_audio=True)
-    run_montage(make_plan(), CLIPS, {"s2": Path("v.mp3")}, tmp_path / "w", tmp_path / "o.mp4", run=fake)
-    probed = [c[-1] for c in fake.calls if c[0] == "ffprobe"]
-    assert probed == [str(CLIPS["s1"]), str(CLIPS["s3"])]  # voiced scenes drop native audio anyway
-    assert "[0:a]" in graph(fake.ffmpeg_calls[0])
+def test_unwritable_output_folder_raises_montage_error(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_bytes(b"x")
+    with pytest.raises(MontageError):
+        run_montage(make_plan(), CLIPS, {}, tmp_path / "w", blocker / "sub" / "o.mp4", run=FakeRun())
 
 
-def test_run_montage_does_not_probe_stills(tmp_path):
-    clips = {"s1": Path("a.png"), "s2": Path("b.jpg"), "s3": Path("c.webp")}
-    fake = FakeRun()
-    run_montage(make_plan(), clips, {}, tmp_path / "w", tmp_path / "o.mp4", run=fake)
-    assert [c for c in fake.calls if c[0] == "ffprobe"] == []
+def test_unwritable_workdir_raises_montage_error(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_bytes(b"x")
+    with pytest.raises(MontageError):
+        run_montage(make_plan(), CLIPS, {}, blocker / "w", tmp_path / "o.mp4", run=FakeRun())
 
 
 def test_ffmpeg_failure_raises_montage_error(tmp_path):

@@ -2,6 +2,7 @@ import re
 
 from keira.config import ENDPOINTS, PRICES_USD, REEL_MAX_SECONDS
 from keira.reels.models import ReelPlan, ToolEntry
+from keira.reels.montage import MontageError, validate_structure
 
 
 MAX_KEYFRAMES = 2
@@ -115,6 +116,10 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
             for value in step.args.values():
                 if isinstance(value, str):
                     _check_placeholders(value, scene, i, has_reference, has_sound_guide)
+    try:
+        validate_structure(plan)
+    except MontageError as exc:
+        raise PlanInvalid(str(exc)) from exc
 
 
 def _check_placeholders(value, scene, step_index, has_reference, has_sound_guide) -> None:
