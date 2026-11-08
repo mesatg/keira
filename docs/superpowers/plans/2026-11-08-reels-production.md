@@ -92,9 +92,9 @@ def test_spend_route_requires_admin_and_validates_month(client):
   - `Overlay(text: str, scene: str, start_s: float, end_s: float, position: Literal["top","center","bottom"] = "bottom")`
   - `ReelPlan(concept, trend_mechanic, sound: Sound, scenes: list[PlannedScene], edits: list[Edit] = [], overlays: list[Overlay] = [])`
   - `StepRecord(key, status: Literal["pending","submitted","done","failed"], request_id: str | None, output: str | None, attempts: int = 0)`
-  - `ReelRequest(week: str | None, idea_id: str | None, brief: str | None, note: str | None, reference_video: str | None, extra_tools: list[ToolEntry] = [])`
+  - `ReelRequest(week: str | None, idea_id: str | None, brief: str | None, note: str | None, reference_video: str | None, sound_guide: str | None, extra_tools: list[ToolEntry] = [])`
   - `ReelState(id, status: Literal["queued","planning","producing","montage","checking","done","needs_budget","failed"], cap_usd: float, request: ReelRequest, steps: dict[str, StepRecord] = {}, scene_attempts: dict[str, int] = {}, quality_notes: list[str] = [], error: str | None = None)`
-- Produces, `catalog.py`: `BASE_TOOLS: list[ToolEntry]`; `class Catalog(extra: list[ToolEntry] = [])` ile `.get(name) -> ToolEntry` (yoksa veya `verified_on` boşsa `ToolRefused`), `.cost(tool, *, seconds=0.0, chars=0) -> float`, `.prompt_text() -> str`, `validate_plan(plan, catalog, *, has_reference: bool) -> None` (`PlanInvalid` fırlatır).
+- Produces, `catalog.py`: `BASE_TOOLS: list[ToolEntry]`; `class Catalog(extra: list[ToolEntry] = [])` ile `.get(name) -> ToolEntry` (yoksa veya `verified_on` boşsa `ToolRefused`), `.cost(tool, *, seconds=0.0, chars=0) -> float`, `.prompt_text() -> str`, `validate_plan(plan, catalog, *, has_reference: bool, has_sound_guide: bool) -> None` (`PlanInvalid` fırlatır).
 
 - [ ] **Step 1: Failing testler**
 
@@ -114,6 +114,7 @@ def test_cost_by_unit():
 def test_plan_over_60_seconds_rejected(): ...      # PlanInvalid, mesajda "60"
 def test_longer_than_default_plan_is_allowed(): ... # 30 sn, 6 sahne geçer
 def test_reference_placeholder_needs_reference(): ...  # has_reference=False -> PlanInvalid "reference"
+def test_sound_guide_placeholder_needs_sound_guide(): ...  # has_sound_guide=False -> PlanInvalid "sound"
 def test_unknown_tool_in_plan_rejected(): ...
 def test_duplicate_scene_ids_rejected(): ...
 def test_overlay_pointing_to_unknown_scene_rejected(): ...
