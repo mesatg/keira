@@ -100,7 +100,7 @@ Montaj para harcamaz; sonucu beğenilmezse sahneler yeniden üretilmeden tekrar 
 
 1. **Başlangıç kareleri:** mevcut foto kontrolünden geçer. Kötü kareler video üretimine para harcanmadan elenir.
 2. **Her sahne:** Claude videodan kareler alıp yüzün Kei'ye benzerliğine, el ve parmak bozulmalarına ve sahnenin plandaki amaca uyup uymadığına bakar. Yalnızca kötü sahne yeniden üretilir; sahne başına en fazla 3 deneme.
-3. **Bitmiş video:** çözünürlük, süre, siyah kare ve (konuşma varsa) dudak-ses uyumu otomatik kontrol edilir, Claude bütünü bir kez daha değerlendirir.
+3. **Bitmiş video:** çözünürlük, süre, siyah kare ve (konuşma varsa) ses izinin varlığı otomatik kontrol edilir, Claude bütünü bir kez daha değerlendirir. Dudak-ses uyumu karelerden anlaşılamadığı için burada denetlenmez; kullanıcının son kontrolünde yakalanır.
 
 Claude videoyu tek tek karelerden gördüğü için hareketin doğallığını tam ölçemez. Bu tür kusurlar kullanıcının son kontrolünde yakalanır.
 
