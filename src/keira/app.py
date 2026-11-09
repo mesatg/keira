@@ -64,6 +64,7 @@ class _ResumeBody(BaseModel):
 class _RedoBody(BaseModel):
     scenes: list[str]
     note: str | None = None
+    rekey: bool = False
 
 
 def _source_allowed(data_dir: Path, value: str) -> bool:
@@ -402,7 +403,9 @@ def create_app(
         view = state.model_dump(exclude={"steps": {"__all__": {"request_id"}}})
         for field in ("reference_video", "sound_guide"):
             view["request"][field] = _without_query(view["request"][field])
-        return {**view, "spent_usd": round(spent_for(ledger, state.id), 4)}
+        plan_file = Path(settings.data_dir) / "reels" / state.id / "plan.json"
+        plan = json.loads(plan_file.read_text(encoding="utf-8")) if plan_file.is_file() else None
+        return {**view, "plan": plan, "spent_usd": round(spent_for(ledger, state.id), 4)}
 
     @app.get("/admin/reels/{reel_id}/video", dependencies=[Depends(require_admin)])
     def admin_reels_video(reel_id: str) -> FileResponse:
@@ -429,7 +432,7 @@ def create_app(
         reel_runner = runner()
 
         def prepare() -> tuple[dict, Callable[[], object]]:
-            _checked(lambda: reel_runner.redo(reel_id, payload.scenes, payload.note))
+            _checked(lambda: reel_runner.redo(reel_id, payload.scenes, payload.note, rekey=payload.rekey))
             return {"ok": True, "reel_id": reel_id}, partial(reel_runner.run, reel_id)
 
         return launch_reel(background, prepare)

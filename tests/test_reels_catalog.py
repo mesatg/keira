@@ -19,7 +19,7 @@ def scene(sid="a", dur=5.0, steps=None, line=None, keyframes=1):
         goal="g",
         duration_s=dur,
         keyframes=[kf() for _ in range(keyframes)],
-        steps=steps if steps is not None else [Step(tool="flux_keyframe", inputs={"p": "$keyframe:0"})],
+        steps=steps if steps is not None else [Step(tool="plain", inputs={"p": "$keyframe:0"})],
         line=line,
     )
 
@@ -36,7 +36,7 @@ def plan(scenes, overlays=None, edits=None):
 
 
 def check(p, ref=False, guide=False):
-    validate_plan(p, Catalog(), has_reference=ref, has_sound_guide=guide)
+    validate_plan(p, Catalog([tool("plain")]), has_reference=ref, has_sound_guide=guide)
 
 
 def test_unverified_tool_is_refused():
@@ -83,30 +83,30 @@ def test_longer_than_default_plan_is_allowed():
 
 
 def test_reference_placeholder_needs_reference():
-    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$reference"})])])
+    p = plan([scene(steps=[Step(tool="plain", inputs={"v": "$reference"})])])
     with pytest.raises(PlanInvalid, match="reference"):
         check(p)
     check(p, ref=True)
 
 
 def test_sound_guide_placeholder_needs_sound_guide():
-    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$sound_guide"})])])
+    p = plan([scene(steps=[Step(tool="plain", inputs={"v": "$sound_guide"})])])
     with pytest.raises(PlanInvalid, match="sound"):
         check(p)
     check(p, guide=True)
 
 
 def test_voice_needs_line():
-    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$voice"})])])
+    p = plan([scene(steps=[Step(tool="plain", inputs={"v": "$voice"})])])
     with pytest.raises(PlanInvalid, match="voice"):
         check(p)
-    check(plan([scene(line="hi", steps=[Step(tool="flux_keyframe", inputs={"v": "$voice"})])]))
+    check(plan([scene(line="hi", steps=[Step(tool="plain", inputs={"v": "$voice"})])]))
 
 
 def test_prev_on_first_step_rejected_but_ok_later():
     with pytest.raises(PlanInvalid, match="prev"):
-        check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
-    check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"p": "$keyframe:0"}), Step(tool="flux_keyframe", inputs={"v": "$prev"})])]))
+        check(plan([scene(steps=[Step(tool="plain", inputs={"v": "$prev"})])]))
+    check(plan([scene(steps=[Step(tool="plain", inputs={"p": "$keyframe:0"}), Step(tool="plain", inputs={"v": "$prev"})])]))
 
 
 def test_unknown_tool_in_plan_rejected():
@@ -126,7 +126,7 @@ def test_overlay_pointing_to_unknown_scene_rejected():
 
 def test_keyframe_placeholder_out_of_range_rejected():
     with pytest.raises(PlanInvalid, match="keyframe"):
-        check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"p": "$keyframe:1"})])]))
+        check(plan([scene(steps=[Step(tool="plain", inputs={"p": "$keyframe:1"})])]))
 
 
 def test_plan_with_no_scenes_rejected():
@@ -145,7 +145,7 @@ def test_stills_only_scene_is_valid():
 
 
 def test_scene_with_steps_but_no_keyframes_is_valid():
-    check(plan([scene(steps=[Step(tool="flux_keyframe", inputs={"v": "$reference"})], keyframes=0)]), ref=True)
+    check(plan([scene(steps=[Step(tool="plain", inputs={"v": "$reference"})], keyframes=0)]), ref=True)
 
 
 @pytest.mark.parametrize("dur", [0, -1.0, float("nan")])
@@ -162,7 +162,7 @@ def test_scene_with_more_than_two_keyframes_rejected():
 
 def test_step_with_no_inputs_rejected():
     with pytest.raises(PlanInvalid, match="no inputs"):
-        check(plan([scene(steps=[Step(tool="flux_keyframe")])]))
+        check(plan([scene(steps=[Step(tool="plain")])]))
 
 
 @pytest.mark.parametrize("start,end", [(2.0, 2.0), (3.0, 1.0)])
@@ -186,7 +186,7 @@ def test_overlay_with_an_empty_span_rejected(start, end):
 
 
 def test_placeholders_are_checked_in_list_shaped_inputs():
-    step = Step(tool="flux_keyframe", inputs=[{"name": "v", "value": "$reference"}])
+    step = Step(tool="plain", inputs=[{"name": "v", "value": "$reference"}])
     with pytest.raises(PlanInvalid, match="reference"):
         check(plan([scene(steps=[step])]))
 
@@ -319,3 +319,66 @@ def test_paid_fal_tools_declare_their_required_inputs_and_motion_limits():
         "character_orientation=image": 10.0, "character_orientation=video": 30.0,
     }
     assert set(catalog.get("lipsync").required_inputs) == {"video_url", "audio_url"}
+
+
+# Final review: clip length, and what may be a plan step
+
+
+def _clipped(dur, *durations):
+    steps = [Step(tool="plain", inputs={"p": "$keyframe:0", **d}) for d in durations]
+    return plan([scene(dur=dur, steps=steps)])
+
+
+@pytest.mark.parametrize("value", ["5", 5, 5.0])
+def test_scene_longer_than_its_last_clip_is_rejected(value):
+    with pytest.raises(PlanInvalid, match="duration"):
+        check(_clipped(5.5, {"duration": value}))
+
+
+@pytest.mark.parametrize("dur", [5.0, 5.05, 3.0])
+def test_scene_within_its_clip_is_valid(dur):
+    check(_clipped(dur, {"duration": "5"}))
+
+
+def test_only_the_last_step_sets_the_clip_length():
+    check(_clipped(8.0, {"duration": "5"}, {}))
+    with pytest.raises(PlanInvalid):
+        check(_clipped(8.0, {"duration": "10"}, {"duration": "5"}))
+
+
+@pytest.mark.parametrize("value", ["soon", True, "0", "-1"])
+def test_a_duration_that_is_no_length_sets_no_limit(value):
+    check(_clipped(8.0, {"duration": value}))
+
+
+def test_keyframe_tool_cannot_be_a_plan_step():
+    p = plan([scene(steps=[Step(tool="flux_keyframe", inputs={"p": "$keyframe:0"})])])
+    with pytest.raises(PlanInvalid, match="flux_keyframe"):
+        check(p)
+
+
+def test_voice_tool_cannot_be_a_plan_step():
+    p = plan([scene(steps=[Step(tool="elevenlabs_tts", inputs={"text": "hi"})])])
+    with pytest.raises(PlanInvalid, match="elevenlabs_tts"):
+        check(p)
+
+
+def test_voice_is_in_the_catalog_by_default():
+    assert Catalog().get("elevenlabs_tts").provider == "elevenlabs"
+    assert "elevenlabs_tts" in Catalog().prompt_text()
+
+
+def test_voice_not_ready_leaves_the_voice_tool_out():
+    catalog = Catalog(voice_ready=False)
+    assert "elevenlabs_tts" not in catalog.prompt_text()
+    with pytest.raises(ToolRefused):
+        catalog.get("elevenlabs_tts")
+
+
+def test_a_line_is_invalid_when_the_voice_is_not_ready():
+    catalog = Catalog([tool("plain")], voice_ready=False)
+    silent = plan([scene(steps=[Step(tool="plain", inputs={"p": "$keyframe:0"})])])
+    validate_plan(silent, catalog, has_reference=False, has_sound_guide=False)
+    spoken = plan([scene(line="hi", steps=[Step(tool="plain", inputs={"p": "$keyframe:0"})])])
+    with pytest.raises(PlanInvalid, match="elevenlabs_tts"):
+        validate_plan(spoken, catalog, has_reference=False, has_sound_guide=False)

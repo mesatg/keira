@@ -369,7 +369,7 @@ def make_analyze(settings: Settings) -> Callable[[TrendReport, TrendIdea], bool]
 
 
 def make_reel_runner(settings: Settings):
-    """The real (paid) reel runner. VoiceGateway needs no key until a line is spoken, so ElevenLabs stays optional."""
+    """The real (paid) reel runner. ElevenLabs stays optional: without its key and voice id, plans cannot have lines."""
     from keira.budget import BudgetGuard
     from keira.character import load_character
     from keira.claude_gateway import ClaudeGateway
@@ -400,6 +400,7 @@ def make_reel_runner(settings: Settings):
         load_character(),
         REFERENCE_IMAGE,
         load_idea,
+        voice_ready=bool(settings.elevenlabs_api_key and settings.kei_voice_id),
     )
 
 

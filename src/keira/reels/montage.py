@@ -36,6 +36,8 @@ SPEED_MAX = 4.0
 VOICE_OVERRUN_S = 0.05
 CROSSFADE_S = 0.5
 PHOTO_HOLD_S = 0.4
+REVERSE_MAX_S = 10.0  # ffmpeg's reverse keeps every frame in memory
+LIP_SYNC_PLACEHOLDERS = ("$voice", "$sound_guide")
 OVERLAY_WRAP_CHARS = 26
 OVERLAY_MARGIN_TOP = 270  # clear of the Reels header
 OVERLAY_MARGIN_BOTTOM = 380  # clear of the caption and buttons
@@ -116,6 +118,7 @@ def _recipe(scene: PlannedScene, plan: ReelPlan) -> _Recipe:
         )
 
     recipe = _Recipe(start=start, end=end, length=end - start)
+    buffered = recipe.length  # the seconds of frames so far; a freeze adds some that only the last trim removes
     for edit in edits:
         if edit.op == "speed":
             if edit.factor is None or not math.isfinite(edit.factor) or not SPEED_MIN <= edit.factor <= SPEED_MAX:
@@ -124,13 +127,17 @@ def _recipe(scene: PlannedScene, plan: ReelPlan) -> _Recipe:
                 )
             recipe.video += [f"setpts=PTS/{edit.factor:g}", f"fps={FPS}"]
             recipe.length /= edit.factor
+            buffered /= edit.factor
         elif edit.op == "reverse":
+            if buffered > REVERSE_MAX_S:
+                raise MontageError(f"reverse on scene {scene.id} is over {REVERSE_MAX_S:g}s: {buffered:g}s")
             recipe.video.append("reverse")
         elif edit.op == "freeze":
             hold_from = edit.start_s if edit.start_s is not None else 0.0
             hold_to = min(edit.end_s, recipe.length) if edit.end_s is not None else recipe.length
             if not 0 <= hold_from < hold_to:
                 raise MontageError(f"freeze on scene {scene.id} is outside the scene: {hold_from}..{hold_to}")
+            buffered += hold_to - hold_from
             frames = max(1, round((hold_to - hold_from) * FPS))
             recipe.video += [
                 f"loop=loop={frames}:size=1:start={round(hold_from * FPS)}",
@@ -214,10 +221,32 @@ def _fade_seconds(left: float, right: float) -> float:
     return min(CROSSFADE_S, left / 2, right / 2)
 
 
+def _is_lip_synced(scene: PlannedScene) -> bool:
+    values = (value for step in scene.steps for value in step.args.values() if isinstance(value, str))
+    return any(placeholder in value for value in values for placeholder in LIP_SYNC_PLACEHOLDERS)
+
+
+def _check_lip_sync_edits(plan: ReelPlan) -> None:
+    """The mouth is timed to the audio from the clip's first frame, and the audio is never edited."""
+    synced = {s.id for s in plan.scenes if _is_lip_synced(s)}
+    for edit in plan.edits:
+        moves_the_mouth = edit.op in ("speed", "reverse") or (edit.op == "trim" and (edit.start_s or 0) > 0)
+        hit = sorted(synced.intersection(edit.scenes))
+        if moves_the_mouth and hit:
+            raise MontageError(f"{edit.op} would break the lip sync of scenes: {hit}")
+
+
 def validate_structure(plan: ReelPlan) -> None:
     """Every check on the plan's edits that needs no clip, so a bad plan is refused before anything is paid for."""
     layout = _layout(plan)
+    _check_lip_sync_edits(plan)
     lengths = _scene_lengths(layout, {s.id for s in plan.scenes if s.line})
+    for overlay in plan.overlays:
+        if overlay.start_s >= lengths[overlay.scene]:
+            raise MontageError(
+                f"overlay on scene {overlay.scene} starts at {overlay.start_s:g}s, "
+                f"but the scene is {lengths[overlay.scene]:g}s after its edits"
+            )
     seconds = [_block_seconds(block, lengths) for block in layout.blocks]
     total = sum(seconds) - sum(_fade_seconds(seconds[i], seconds[i + 1]) for i in layout.links)
     if total > REEL_MAX_SECONDS:
@@ -296,15 +325,16 @@ def _scene_command(
     else:
         inputs = ["-i", str(clip)]
 
+    # The upscale comes after the edits: reverse buffers every frame, so it has to see them at their source size.
     video = [
-        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease",
-        f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2",
-        "setsar=1",
         f"fps={FPS}",
         f"tpad=stop_mode=clone:stop_duration={_num(recipe.end)}",  # a clip shorter than its window holds
         f"trim=start={_num(recipe.start)}:end={_num(recipe.end)}",
         "setpts=PTS-STARTPTS",
         *recipe.video,
+        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease",
+        f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2",
+        "setsar=1",
     ]
     if first_frame_only:
         video += ["trim=end_frame=1", "setpts=PTS-STARTPTS"]

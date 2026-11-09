@@ -624,3 +624,66 @@ def test_montage_check_with_real_ffmpeg():
     report = montage_check()
     assert report["ok"] is True, report
     assert set(report["results"]) == CASES
+
+
+# --- final review
+
+
+def test_status_includes_the_saved_plan(world):
+    state = _with_plan(world)
+    folder = world.data_dir / "reels" / state.id
+    plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
+    plan["concept"] = "jacket flip"
+    plan["sound"] = {"mode": "trend_sound", "name": "fast flip", "start_s": 2.5, "align_note": "cut on the snare"}
+    (folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    body = world.client.get(f"/admin/reels/{state.id}", headers=ADMIN).json()
+    assert body["plan"]["concept"] == "jacket flip"
+    assert body["plan"]["sound"] == plan["sound"]
+
+
+def test_status_plan_is_null_before_planning(world):
+    state = stored(world, status="planning")
+    assert world.client.get(f"/admin/reels/{state.id}", headers=ADMIN).json()["plan"] is None
+
+
+def test_redo_route_accepts_an_empty_list(world):
+    state = _with_plan(world)
+    state.steps["a/qa"] = StepRecord(key="a/qa", status="done")
+    state.steps["montage"] = StepRecord(key="montage", status="done", output="final.mp4")
+    save_state(world.data_dir, state)
+    response = world.client.post(f"/admin/reels/{state.id}/redo", json={"scenes": []}, headers=ADMIN)
+    assert response.json() == {"ok": True, "reel_id": state.id} and world.runner.runs == [state.id]
+    assert "montage" not in load_state(world.data_dir, state.id).steps
+
+
+@pytest.mark.parametrize("body, expected", [({}, False), ({"rekey": False}, False), ({"rekey": True}, True)])
+def test_redo_route_passes_rekey(world, body, expected):
+    state = _with_plan(world)
+    calls = []
+    world.runner.redo = lambda reel_id, scenes, note, *, rekey: calls.append(rekey)
+    world.client.post(f"/admin/reels/{state.id}/redo", json={"scenes": ["a"], **body}, headers=ADMIN)
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize(
+    "keys, ready",
+    [
+        ({}, False),
+        ({"elevenlabs_api_key": "k"}, False),
+        ({"kei_voice_id": "v"}, False),
+        ({"elevenlabs_api_key": "k", "kei_voice_id": "v"}, True),
+    ],
+)
+def test_make_reel_runner_knows_whether_the_voice_is_set_up(tmp_path, monkeypatch, keys, ready):
+    import keira.claude_gateway
+    import keira.fal_gateway
+    import keira.lora
+    from keira.reels import voice as voice_module
+
+    monkeypatch.setattr(keira.fal_gateway, "FalGateway", lambda s: "fal")
+    monkeypatch.setattr(keira.claude_gateway, "ClaudeGateway", lambda s: "claude")
+    monkeypatch.setattr(voice_module, "VoiceGateway", lambda s: "voice")
+    monkeypatch.setattr(keira.lora, "load_lora", lambda path: "lora")
+    defaults = {"elevenlabs_api_key": "", "kei_voice_id": ""}
+    settings = Settings(data_dir=tmp_path, _env_file=None, **{**defaults, **keys})
+    assert jobs.make_reel_runner(settings).voice_ready is ready

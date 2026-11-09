@@ -124,3 +124,4 @@ class ReelState(BaseModel):
     scene_avoid: dict[str, str] = Field(default_factory=dict)
     quality_notes: list[str] = Field(default_factory=list)
     error: str | None = None
+    boot_attempts: int = 0  # how many app starts have picked this reel up; it stops a crash loop from repeating forever

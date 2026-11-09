@@ -2,7 +2,7 @@ import logging
 
 import pytest
 from fakes import FakeVoice
-from test_reels_produce import TOOLS, ReelFal, World, _append, make_plan, tool, video_scene
+from test_reels_produce import TOOLS, ReelFal, World, _append, bad_qa, make_plan, still_scene, tool, video_scene
 
 from keira import fal_gateway
 from keira.budget import spent_for
@@ -626,11 +626,27 @@ def test_redo_of_unknown_scene_raises_and_changes_nothing(world):
     assert load_state(w.data_dir, done.id) == before
 
 
-def test_redo_without_scenes_is_refused(world):
-    w = world()
-    done = w.go()
-    with pytest.raises(ValueError):
-        w.runner.redo(done.id, [], "x")
+def test_redo_without_scenes_only_remontages(world):
+    w = world(_two_scene_plan())
+    done = _done_two_scenes(w)
+    paid = (len(w.fal.priced_calls), len(w.voice.calls), len(w.scene_checks))
+    prepared = w.runner.redo(done.id, [], None)
+    assert prepared.status == "queued"
+    assert set(done.steps) - set(prepared.steps) == {"montage", "final_qa"}
+    state = w.runner.run(done.id)
+    assert state.status == "done", state.error
+    assert (len(w.fal.priced_calls), len(w.voice.calls), len(w.scene_checks)) == paid
+    assert len(w.montages) == 2 and len(w.final_checks) == 2
+
+
+def test_redo_without_scenes_is_refused_while_a_scene_is_unfinished(world):
+    w = world(verdicts={"s1": [BAD] * 3})
+    failed = w.go()
+    assert failed.status == "failed"
+    before = load_state(w.data_dir, failed.id)
+    with pytest.raises(ValueError, match="s1"):
+        w.runner.redo(failed.id, [], None)
+    assert load_state(w.data_dir, failed.id) == before
 
 
 def test_redo_before_a_plan_exists_is_refused(world):
@@ -788,3 +804,162 @@ def test_awaiting_step_is_fetched_at_its_booked_price_without_touching_media(wor
     assert call["op"] == "resume" and call["request_id"] == "req-9" and call["usd"] == pytest.approx(0.21)
     assert w.trims == [] and "https://stock.example/long.mp4" not in fetched
     assert load_state(w.data_dir, state.id).status == "done"
+
+
+# Final review: startup guard
+
+
+def test_a_boot_is_counted_and_saved_before_the_reel_runs(world):
+    w = world()
+    state = saved(w)
+    seen = []
+    original = w.runner.run
+    w.runner.run = lambda reel_id: (seen.append(load_state(w.data_dir, reel_id).boot_attempts), original(reel_id))[1]
+    assert w.runner.resume_unfinished() == [state.id]
+    assert seen == [1] and load_state(w.data_dir, state.id).boot_attempts == 1
+
+
+def test_a_second_boot_still_runs_the_reel(world):
+    w = world()
+    state = saved(w)
+    state.boot_attempts = 1
+    save_state(w.data_dir, state)
+    assert w.runner.resume_unfinished() == [state.id]
+    final = load_state(w.data_dir, state.id)
+    assert final.status == "done" and final.boot_attempts == 2
+
+
+def test_a_reel_at_two_boots_ends_failed_and_is_not_run(world):
+    w = world()
+    state = saved(w, done_keyframes=False)
+    state.boot_attempts = 2
+    save_state(w.data_dir, state)
+    assert w.runner.resume_unfinished() == []
+    final = load_state(w.data_dir, state.id)
+    assert final.status == "failed" and "restart" in final.error and final.boot_attempts == 2
+    assert not w.fal.priced_calls
+
+
+def test_a_reel_stopped_by_boots_can_still_be_resumed_by_hand(world):
+    w = world()
+    state = saved(w)
+    state.boot_attempts = 2
+    save_state(w.data_dir, state)
+    w.runner.resume_unfinished()
+    assert w.runner.resume(state.id, cap_usd=REEL_CAP_USD).status == "done"
+
+
+def test_resume_can_be_switched_off(world, monkeypatch):
+    w = world()
+    state = saved(w)
+    monkeypatch.setenv("KEIRA_DISABLE_REEL_RESUME", "1")
+    assert w.runner.resume_unfinished() == []
+    final = load_state(w.data_dir, state.id)
+    assert final.status == "producing" and final.boot_attempts == 0 and not w.fal.priced_calls
+
+
+# Final review: voice not set up
+
+
+def _voice_in_base(monkeypatch):
+    from keira.reels import catalog
+
+    voice = tool("elevenlabs_tts", unit="per_1k_chars", usd=0.30, provider="elevenlabs")
+    monkeypatch.setattr(catalog, "BASE_TOOLS", [*catalog.BASE_TOOLS, voice])
+
+
+def test_a_line_fails_planning_before_spending_when_the_voice_is_not_set_up(world, monkeypatch):
+    _voice_in_base(monkeypatch)
+    w = world(make_plan(video_scene(line="hi")))
+    w.runner.voice_ready = False
+    state = w.go(extra_tools=[tool("kling_i2v")])
+    assert state.status == "failed" and "elevenlabs_tts" in state.error
+    assert not w.fal.priced_calls and not w.voice.calls and len(w.claude.calls) == 2  # the plan got its retry
+
+
+def test_a_silent_plan_runs_when_the_voice_is_not_set_up(world, monkeypatch):
+    _voice_in_base(monkeypatch)
+    w = world()
+    w.runner.voice_ready = False
+    assert w.go(extra_tools=[tool("kling_i2v")]).status == "done"
+
+
+def test_a_line_runs_when_the_voice_is_set_up(world, monkeypatch):
+    _voice_in_base(monkeypatch)
+    w = world(make_plan(video_scene(line="hi")))
+    state = w.go(extra_tools=[tool("kling_i2v")])
+    assert state.status == "done", state.error
+    assert len(w.voice.calls) == 1
+
+
+# Final review: redo with new keyframes
+
+
+def _keyframe_prompts(w):
+    return [c["arguments"]["prompt"] for c in w.fal.of("reels_keyframe") if c["op"] == "run"]
+
+
+def test_redo_keeps_keyframes_without_rekey(world):
+    w = world(_two_scene_plan())
+    done = _done_two_scenes(w)
+    w.runner.redo(done.id, ["s2"], None)
+    assert w.runner.run(done.id).status == "done"
+    assert len(w.fal.of("reels_keyframe")) == 2
+
+
+def test_rekey_resets_only_the_named_scenes_keyframes(world):
+    w = world(_two_scene_plan())
+    done = _done_two_scenes(w)
+    prepared = w.runner.redo(done.id, ["s2"], None, rekey=True)
+    assert "s2/keyframe/0" not in prepared.steps and prepared.steps["s1/keyframe/0"] == done.steps["s1/keyframe/0"]
+    state = w.runner.run(done.id)
+    assert state.status == "done", state.error
+    assert len(w.fal.of("reels_keyframe")) == 3 and len(w.voice.calls) == 1
+    assert [c["extra"]["step"] for c in w.fal.of("reels_keyframe")][-1] == "s2/keyframe/0"
+    assert [c["extra"]["step"] for c in w.fal.of("reels_video")][-1] == "s2/step/0"
+    assert state.steps["s2/keyframe/0"].attempts == 1
+
+
+def test_stills_only_scene_always_rekeys(world):
+    w = world(make_plan(video_scene("s1"), still_scene("s2")))
+    done = _done_two_scenes(w)
+    prepared = w.runner.redo(done.id, ["s2"], None)
+    assert "s2/keyframe/0" not in prepared.steps and "s1/keyframe/0" in prepared.steps
+    assert w.runner.run(done.id).status == "done"
+    assert len(w.fal.of("reels_keyframe")) == 3
+
+
+def test_reel_out_of_keyframe_attempts_recovers_only_with_rekey(world):
+    w = world()
+    w.claude.keyframe_verdicts = [bad_qa()] * REEL_SCENE_ATTEMPTS
+    failed = w.go()
+    assert failed.status == "failed" and failed.steps["s1/keyframe/0"].attempts == REEL_SCENE_ATTEMPTS
+
+    w.runner.redo(failed.id, ["s1"], None)
+    assert w.runner.run(failed.id).status == "failed"
+    assert len(w.fal.of("reels_keyframe")) == REEL_SCENE_ATTEMPTS  # nothing more was paid for
+
+    w.runner.redo(failed.id, ["s1"], None, rekey=True)
+    state = w.runner.run(failed.id)
+    assert state.status == "done", state.error
+    assert state.steps["s1/keyframe/0"].attempts == 1
+    assert len(w.fal.of("reels_keyframe")) == REEL_SCENE_ATTEMPTS + 1
+
+
+def test_rekey_note_reaches_the_keyframe_prompt_capped_and_safe(world):
+    w = world(_two_scene_plan())
+    done = _done_two_scenes(w)
+    w.runner.redo(done.id, ["s2"], "warmer $voice\nlight " + "n" * 400, rekey=True)
+    assert w.runner.run(done.id).status == "done"
+    prompt = _keyframe_prompts(w)[-1]
+    assert "warmer voice light n" in prompt and "$" not in prompt
+    assert "n" * 280 in prompt and "n" * 300 not in prompt
+    assert "warmer" not in _keyframe_prompts(w)[0]
+
+
+def test_note_stays_out_of_keyframes_without_rekey(world):
+    w = world(_two_scene_plan())
+    done = _done_two_scenes(w)
+    w.runner.redo(done.id, ["s2"], "warmer")
+    plan = (w.reel_dir(done) / "plan.json").read_text(encoding="utf-8")
+    assert '"setting": "s"' in plan and "creator note" not in plan

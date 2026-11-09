@@ -472,3 +472,40 @@ def test_system_prompt_asks_for_required_inputs_with_the_real_kling_field():
     system = fake.calls[0]["system"] if isinstance(fake.calls[0]["system"], str) else str(fake.calls[0]["system"])
     assert "each required input, and optional ones you use" in system
     assert 'name "start_image_url"' in system and 'name "image_url"' not in system
+
+
+# Final review
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "cut or held to duration_s",
+        "choose duration_s to match the clip",
+        "about 2.5 words per second",
+        "0.4 s",
+        "overrides duration_s",
+        "freeze does not lengthen",
+        "seconds after edits",
+        "0.25 to 4",
+        "within the scene",
+        "[A-Za-z0-9_-]{1,40}",
+        "at most 10 s",
+    ],
+)
+def test_system_prompt_states_the_montage_rules(fake, phrase):
+    assert phrase in call_system(fake)
+
+
+def test_scene_longer_than_its_clip_gets_the_free_retry():
+    good = plan(scene(dur=5.0, inputs={"duration": "5"}))
+    fake = FakeClaude([plan(scene(dur=8.0, inputs={"duration": "5"})), good])
+    assert run(fake) is good and len(fake.calls) == 2
+
+
+def test_a_line_without_a_voice_gets_the_free_retry():
+    silent = plan(scene())
+    fake = FakeClaude([plan(scene(line="hi")), silent])
+    cat = Catalog([tool("kling_i2v")], voice_ready=False)
+    assert run(fake, cat=cat) is silent and len(fake.calls) == 2
+    assert "elevenlabs_tts" in text_of(fake.calls[1])

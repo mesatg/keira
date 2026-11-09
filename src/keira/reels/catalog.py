@@ -2,12 +2,15 @@ import math
 import re
 
 from keira.config import ENDPOINTS, PRICES_USD, REEL_MAX_SECONDS
-from keira.reels.models import ReelPlan, ToolEntry
+from keira.reels.models import ReelPlan, Step, ToolEntry
 from keira.reels.montage import MontageError, validate_structure
 
 
+KEYFRAME_TOOL = "flux_keyframe"
+VOICE_TOOL = "elevenlabs_tts"
 MAX_KEYFRAMES = 2
-_SCENE_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")  # scene ids end up in file paths
+CLIP_LENGTH_TOLERANCE_S = 0.05
+SCENE_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")  # scene ids end up in file paths
 
 
 class ToolRefused(Exception):
@@ -27,7 +30,7 @@ BASE_TOOLS: list[ToolEntry] = [
         unit="per_call",
         usd=PRICES_USD["lora_render"],
         verified_on="2026-11-08",
-        input_note="Keira LoRA still image from a keyframe scene.",
+        input_note="Keira LoRA still image, rendered automatically from a scene's keyframes; it is never a step.",
     ),
     ToolEntry(
         name="kling_i2v",
@@ -97,12 +100,14 @@ def _priced(tool: ToolEntry) -> bool:
 
 
 class Catalog:
-    def __init__(self, extra: list[ToolEntry] | None = None):
+    def __init__(self, extra: list[ToolEntry] | None = None, *, voice_ready: bool = True):
         self._tools: dict[str, ToolEntry] = {t.name: t for t in BASE_TOOLS}
         for t in extra or []:
             if any(t.name == base.name for base in BASE_TOOLS):
                 raise ToolRefused(f"extra tool cannot reuse a base tool's name: {t.name}")
             self._tools[t.name] = t
+        if not voice_ready:
+            self._tools.pop(VOICE_TOOL, None)
 
     def get(self, name: str) -> ToolEntry:
         tool = self._tools.get(name)
@@ -146,7 +151,7 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
         raise PlanInvalid(f"plan is {total}s, over the {REEL_MAX_SECONDS}s limit")
     ids = [s.id for s in plan.scenes]
     for sid in ids:
-        if not _SCENE_ID.fullmatch(sid):
+        if not SCENE_ID.fullmatch(sid):
             raise PlanInvalid(f"scene id must be 1-40 letters, digits, _ or -: {sid!r}")
     if len(set(ids)) != len(ids):
         raise PlanInvalid("duplicate scene ids")
@@ -169,11 +174,19 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
             raise PlanInvalid(f"scene {scene.id}: more than {MAX_KEYFRAMES} keyframes")
         if not scene.steps and not scene.keyframes:
             raise PlanInvalid(f"scene {scene.id}: no steps and no keyframes")
+        if scene.line:
+            try:
+                catalog.get(VOICE_TOOL)
+            except ToolRefused as exc:
+                raise PlanInvalid(f"scene {scene.id}: it has a line but there is no voice: {exc}") from exc
+        _check_clip_covers_scene(scene)
         for i, step in enumerate(scene.steps):
             try:
                 tool = catalog.get(step.tool)
             except ToolRefused as exc:
                 raise PlanInvalid(f"scene {scene.id}: {exc}") from exc
+            if step.tool == KEYFRAME_TOOL or tool.provider != "fal":
+                raise PlanInvalid(f"scene {scene.id}: {step.tool} cannot run as a step")
             if not step.inputs:
                 raise PlanInvalid(f"scene {scene.id}: step {step.tool} has no inputs")
             _check_step_inputs(step, tool, scene)
@@ -184,6 +197,27 @@ def validate_plan(plan: ReelPlan, catalog: Catalog, *, has_reference: bool, has_
         validate_structure(plan)
     except MontageError as exc:
         raise PlanInvalid(str(exc)) from exc
+
+
+def step_duration(step: Step) -> float | None:
+    """The step's numeric duration input in seconds; None when it has no usable one."""
+    value = step.args.get("duration")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    return seconds if 0 < seconds < math.inf else None
+
+
+def _check_clip_covers_scene(scene) -> None:
+    """A scene longer than its clip would only hold the last frame; a shorter one just pays for the whole clip."""
+    seconds = step_duration(scene.steps[-1]) if scene.steps else None
+    if seconds is not None and scene.duration_s > seconds + CLIP_LENGTH_TOLERANCE_S:
+        raise PlanInvalid(
+            f"scene {scene.id}: duration_s {scene.duration_s:g} is longer than its last step's duration {seconds:g}"
+        )
 
 
 def _check_step_inputs(step, tool: ToolEntry, scene) -> None:

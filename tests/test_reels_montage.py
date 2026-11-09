@@ -6,7 +6,7 @@ from typing import get_args
 
 import pytest
 
-from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound
+from keira.reels.models import Edit, Overlay, PlannedScene, ReelPlan, Sound, Step
 from keira.reels.montage import (
     MontageError,
     build_commands,
@@ -191,7 +191,7 @@ def test_every_clip_normalised_to_1080x1920_30fps(tmp_path):
         assert "pad=1080:1920:(ow-iw)/2:(oh-ih)/2" in text
         assert "setsar=1" in text
         assert "fps=30" in text
-        assert text.index("scale=") < text.index("pad=") < text.index("setsar=1") < text.index("fps=30")
+        assert text.index("fps=30") < text.index("scale=") < text.index(",pad=") < text.index("setsar=1")
         assert "scale=1080:1920," not in text  # no stretching
 
 
@@ -719,3 +719,101 @@ def test_trim_media_makes_video_dimensions_even_for_yuv420p(tmp_path):
     video, sound = seen
     assert video[video.index("-vf") + 1] == "scale=trunc(iw/2)*2:trunc(ih/2)*2"
     assert "-vf" not in sound
+
+
+# Final review: lip-synced scenes, overlays past the end, reverse memory
+
+
+def lip_synced(placeholder, duration=3.0):
+    step = Step(tool="lipsync", inputs={"video_url": "$keyframe:0", "audio_url": placeholder})
+    return PlannedScene(id="s1", goal="g", duration_s=duration, keyframes=[], steps=[step], line="hi")
+
+
+def plan_of(first, edits=()):
+    return ReelPlan(concept="c", trend_mechanic="m", sound=Sound(mode="none"), scenes=[first], edits=list(edits))
+
+
+@pytest.mark.parametrize("placeholder", ["$voice", "$sound_guide"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        Edit(op="trim", scenes=["s1"], start_s=0.5, end_s=2.0),
+        Edit(op="speed", scenes=["s1"], factor=2.0),
+        Edit(op="reverse", scenes=["s1"]),
+    ],
+    ids=["trim", "speed", "reverse"],
+)
+def test_edits_that_break_lip_sync_are_rejected(placeholder, edit):
+    with pytest.raises(MontageError, match="s1"):
+        validate_structure(plan_of(lip_synced(placeholder), [edit]))
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        Edit(op="trim", scenes=["s1"], start_s=0, end_s=2.0),
+        Edit(op="trim", scenes=["s1"], end_s=2.0),
+        Edit(op="freeze", scenes=["s1"], start_s=1.0, end_s=2.0),
+    ],
+    ids=["trim-from-0", "trim-end-only", "freeze"],
+)
+def test_edits_that_keep_lip_sync_are_allowed(edit):
+    validate_structure(plan_of(lip_synced("$voice"), [edit]))
+
+
+def test_a_spoken_scene_without_a_lip_sync_step_can_be_sped_up():
+    spoken = PlannedScene(id="s1", goal="g", duration_s=3.0, keyframes=[], steps=[], line="hi")
+    validate_structure(plan_of(spoken, [Edit(op="speed", scenes=["s1"], factor=2.0)]))
+
+
+@pytest.mark.parametrize(
+    "start, edits",
+    [
+        (3.0, []),
+        (3.5, []),
+        (1.5, [Edit(op="speed", scenes=["s1"], factor=2.0)]),
+        (2.0, [Edit(op="trim", scenes=["s1"], start_s=1.0, end_s=3.0)]),
+        (0.4, [Edit(op="photo_sequence", scenes=["s1", "s2"])]),
+    ],
+    ids=["at-end", "past-end", "after-speed", "after-trim", "photo-hold"],
+)
+def test_overlay_starting_at_or_past_the_scene_end_is_rejected(start, edits):
+    overlay = Overlay(text="x", scene="s1", start_s=start, end_s=start + 1)
+    with pytest.raises(MontageError, match="overlay"):
+        validate_structure(make_plan(edits=edits, overlays=[overlay]))
+
+
+def test_overlay_starting_inside_the_edited_scene_is_allowed():
+    overlay = Overlay(text="x", scene="s1", start_s=1.4, end_s=9.0)
+    validate_structure(make_plan(edits=[Edit(op="speed", scenes=["s1"], factor=2.0)], overlays=[overlay]))
+
+
+def test_reverse_over_ten_seconds_is_rejected():
+    with pytest.raises(MontageError, match="reverse"):
+        validate_structure(make_plan(durations=(10.5,), edits=[Edit(op="reverse", scenes=["s1"])]))
+
+
+def test_reverse_of_ten_seconds_is_allowed():
+    validate_structure(make_plan(durations=(10.0,), edits=[Edit(op="reverse", scenes=["s1"])]))
+
+
+def test_reverse_counts_what_a_trim_leaves():
+    edits = [Edit(op="reverse", scenes=["s1"]), Edit(op="trim", scenes=["s1"], start_s=0, end_s=8.0)]
+    validate_structure(make_plan(durations=(15.0,), edits=edits))
+
+
+@pytest.mark.parametrize(
+    "before",
+    [Edit(op="speed", scenes=["s1"], factor=0.5), Edit(op="freeze", scenes=["s1"], start_s=0.0, end_s=6.0)],
+    ids=["slowed", "frozen"],
+)
+def test_reverse_counts_frames_added_before_it(before):
+    edits = [before, Edit(op="reverse", scenes=["s1"])]
+    with pytest.raises(MontageError, match="reverse"):
+        validate_structure(make_plan(durations=(6.0,), edits=edits))
+
+
+def test_reverse_runs_before_the_upscale(tmp_path):
+    plan = make_plan(edits=[Edit(op="reverse", scenes=["s1"])])
+    text = graph(build_commands(plan, CLIPS, {}, tmp_path, OUT)[0])
+    assert text.index(",reverse") < text.index("scale=1080:1920")

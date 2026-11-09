@@ -1,14 +1,20 @@
-import math
 from pathlib import Path
 
 from keira.config import REEL_MAX_SECONDS, REEL_PLAN_MAX_USD, REEL_QA_EST_USD
-from keira.reels.catalog import Catalog, PlanInvalid, ToolRefused, validate_plan
+from keira.reels.catalog import (
+    KEYFRAME_TOOL,
+    SCENE_ID,
+    VOICE_TOOL,
+    Catalog,
+    PlanInvalid,
+    ToolRefused,
+    step_duration,
+    validate_plan,
+)
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, Step
+from keira.reels.montage import PHOTO_HOLD_S, REVERSE_MAX_S, SPEED_MAX, SPEED_MIN
 from keira.trends.analyze import MAX_FRAMES, _image_block, persona_text
 from keira.trends.models import TrendAnalysis, TrendIdea
-
-KEYFRAME_TOOL = "flux_keyframe"
-VOICE_TOOL = "elevenlabs_tts"
 
 
 class PlanOverBudget(Exception):
@@ -42,8 +48,8 @@ Use these names exactly. Nothing outside this list exists.
 {catalog.prompt_text()}
 
 WHAT A SCENE CONTAINS
-- id: short and unique. goal: what this scene must achieve; the finished clip is checked against it.
-- duration_s: the scene's length in seconds, above 0.
+- id: short and unique, matching {SCENE_ID.pattern}. goal: what this scene must achieve; the finished clip is checked against it.
+- duration_s: the scene's length in seconds, above 0. A clip is cut or held to duration_s, so choose duration_s to match the clip: it can never be longer than the numeric duration input of the scene's last step, and a shorter scene still pays for the whole clip. A spoken line's length sets the scene's minimum length, about 2.5 words per second.
 - keyframes: 0, 1 or 2 start stills, rendered automatically before the steps run with Keira's face already applied, so never add a step for them. Two keyframes are for a first-to-last-frame transition.
 - line: what Keira says aloud in this scene, if anything. It is voiced automatically before the steps run, so never add a text-to-speech step. Give a scene a line only if {VOICE_TOOL} is in the catalog above. Keep it short and natural: English, as she would really say it, with at most an occasional Korean word.
 - steps: the tools for this scene, run in order. A scene may be stills only: with keyframes and no steps, the still itself is the clip, at no video cost, and the edit handles it. A scene with neither keyframes nor steps is rejected.
@@ -59,11 +65,14 @@ MOTION FROM A REFERENCE
 Dance or motion copied from a reference reaches Keira only through $reference, which is always stock or creator-shot footage. Never ask a video model to reproduce a specific choreography from a description. Without a reference, plan movement simple enough to describe in one sentence, or the closest honest version.
 
 EDITS
-edits uses only these operations, on the listed scene ids: trim (start_s, end_s), speed (factor above 1 is faster, below 1 slower), reverse, freeze, split (split screen), cut (hard cut), crossfade, photo_sequence. Times are seconds within the scene, and end_s is always after start_s. There is no other way to edit.
+edits uses only these operations, on the listed scene ids: trim (start_s, end_s, both within the scene), speed (factor from {SPEED_MIN:g} to {SPEED_MAX:g}, above 1 is faster, below 1 slower), reverse (at most {REVERSE_MAX_S:g} s of video), freeze, split (split screen), cut (hard cut), crossfade, photo_sequence. Times are seconds within the scene, and end_s is always after start_s. There is no other way to edit.
+- freeze does not lengthen a scene: the held frames replace what would have played.
+- photo_sequence shows each still {PHOTO_HOLD_S:g} s and overrides duration_s; only a still with a line stays up for that line.
+- A lip-synced scene (a step uses $voice or $sound_guide) keeps its timing: never speed it, reverse it or trim its start.
 
 ON-SCREEN TEXT
 - On-screen text exists only as overlays, added in the edit with our own font, so never ask a video model to write text: no captions, titles, labels or letters in a video prompt, and none asked for in a keyframe. Nothing is written on her clothes.
-- Each overlay names a scene and is timed in seconds within it, with end_s after start_s. Her voice: lowercase, at most 40 characters, often 2-6 words, casual, no emoji (the font cannot draw them).
+- Each overlay names a scene and is timed in seconds after edits, counted from the start of the scene as it finally plays: start_s is before the scene ends and end_s is after start_s. Her voice: lowercase, at most 40 characters, often 2-6 words, casual, no emoji (the font cannot draw them).
 - Place it where it covers nothing important. When her face fills the upper half of the frame, use "bottom".
 
 KEYFRAMES
@@ -121,14 +130,7 @@ def _request_text(
 
 
 def step_seconds(step: Step, scene: PlannedScene) -> float:
-    value = step.args.get("duration")
-    if value is None or isinstance(value, bool):
-        return scene.duration_s
-    try:
-        seconds = float(value)
-    except ValueError:
-        return scene.duration_s
-    return seconds if 0 < seconds < math.inf else scene.duration_s
+    return step_duration(step) or scene.duration_s
 
 
 def estimate_plan(plan: ReelPlan, catalog: Catalog) -> float:

@@ -31,10 +31,10 @@ from keira.config import (
 )
 from keira.fal_gateway import GatewayError, GatewayUnknownOutcome, NsfwRefused
 from keira.lora import LoraInfo
-from keira.reels.catalog import PLACEHOLDER, Catalog, ToolRefused, validate_plan
+from keira.reels.catalog import KEYFRAME_TOOL, PLACEHOLDER, VOICE_TOOL, Catalog, ToolRefused, validate_plan
 from keira.reels.models import PlannedScene, ReelPlan, ReelRequest, ReelState, Step, StepRecord, ToolEntry
 from keira.reels.montage import STILL_SUFFIXES, media_seconds, run_montage, trim_media
-from keira.reels.planner import KEYFRAME_TOOL, VOICE_TOOL, step_seconds, write_plan
+from keira.reels.planner import step_seconds, write_plan
 from keira.reels.quality import SceneVerdict, check_final, check_keyframe, check_scene
 from keira.reels.voice import VoiceError
 from keira.render import render
@@ -54,6 +54,7 @@ STEP_TRIES = 3  # per tool: the first try and at most 2 retries
 AVOID_MAX_CHARS = 200
 REDO_NOTE_MAX_CHARS = 300
 UNFINISHED = ("queued", "planning", "producing", "montage", "checking")
+MAX_BOOT_ATTEMPTS = 2  # a reel that keeps taking the app down is run at most this many times by a restart
 
 
 class BudgetStop(Exception):
@@ -208,6 +209,8 @@ class ReelRunner:
         character: Character,
         reference: Path,
         load_idea: Callable[[str, str], tuple[TrendIdea | None, list[Path]]],
+        *,
+        voice_ready: bool = True,
     ):
         self.data_dir = Path(data_dir)
         self.fal = fal
@@ -218,6 +221,7 @@ class ReelRunner:
         self.character = character
         self.reference = Path(reference)
         self.load_idea = load_idea
+        self.voice_ready = voice_ready
 
     def start(self, request: ReelRequest, *, cap_usd: float = REEL_CAP_USD) -> ReelState:
         today = _today()
@@ -250,6 +254,8 @@ class ReelRunner:
 
     def resume_unfinished(self) -> list[str]:
         """Runs every reel a restart interrupted; a reel stopped for money or by a failure waits for the owner."""
+        if os.environ.get("KEIRA_DISABLE_REEL_RESUME") == "1":
+            return []
         resumed = []
         for path in sorted((self.data_dir / "reels").glob("*/state.json")):
             reel_id = path.parent.name
@@ -258,9 +264,17 @@ class ReelRunner:
             except (ValueError, OSError) as exc:
                 log.warning("skipping reel %s, its state cannot be read: %s", reel_id, type(exc).__name__)
                 continue
-            if state is not None and state.status in UNFINISHED:
-                self.run(reel_id)
-                resumed.append(reel_id)
+            if state is None or state.status not in UNFINISHED:
+                continue
+            if state.boot_attempts >= MAX_BOOT_ATTEMPTS:
+                state.status = "failed"
+                state.error = f"{state.boot_attempts} restarts did not finish this reel, resume or redo it by hand"
+                save_state(self.data_dir, state)
+                continue
+            state.boot_attempts += 1
+            save_state(self.data_dir, state)  # before the run: if the run takes the app down, this restart still counts
+            self.run(reel_id)
+            resumed.append(reel_id)
         return resumed
 
     def check_resume(self, reel_id: str, *, cap_usd: float) -> None:
@@ -282,24 +296,30 @@ class ReelRunner:
         save_state(self.data_dir, state)
         return self.run(reel_id)
 
-    def redo(self, reel_id: str, scenes: list[str], note: str | None) -> ReelState:
-        """Prepares named scenes for regeneration; keyframes and voice stay, and the caller runs the reel."""
+    def redo(self, reel_id: str, scenes: list[str], note: str | None, *, rekey: bool = False) -> ReelState:
+        """Prepares a finished reel for another pass; the caller runs it.
+
+        With no scenes only the montage and the final check run again. Named scenes get new clips from the voice and
+        keyframes they have; with rekey, and always for a stills-only scene, they get new keyframes as well.
+        """
         state = self._stored(reel_id)
         if state.status not in ("done", "failed"):
             raise ValueError(f"reel {reel_id} is {state.status}, only a done or failed reel can be redone")
-        if not scenes:
-            raise ValueError("name at least one scene to redo")
         plan = self._saved_plan(state)
         if plan is None:
             raise ValueError(f"reel {reel_id} has no plan to redo")
         unknown = sorted(set(scenes) - {scene.id for scene in plan.scenes})
         if unknown:
             raise ValueError(f"unknown scenes: {', '.join(unknown)}")
+        unfinished = [scene.id for scene in plan.scenes if not self._is_done(state, f"{scene.id}/qa")]
+        if not scenes and unfinished:  # the run would go on to pay for them, and this redo promises only a montage
+            raise ValueError(f"scenes not finished, name them or resume the reel: {', '.join(unfinished)}")
+        rekeyed = {scene.id for scene in plan.scenes if scene.id in scenes and (rekey or not scene.steps)}
         if note:
-            self._add_to_prompts(state, plan, scenes, _prompt_text(note)[:REDO_NOTE_MAX_CHARS])
+            self._add_to_prompts(state, plan, scenes, rekeyed, _prompt_text(note)[:REDO_NOTE_MAX_CHARS])
             state.quality_notes.append(note)
         for scene_id in scenes:
-            self._reset_scene(state, scene_id)
+            self._reset_scene(state, scene_id, keyframes=scene_id in rekeyed)
             state.scene_attempts.pop(scene_id, None)
         state.steps.pop("montage", None)
         state.steps.pop("final_qa", None)
@@ -311,10 +331,13 @@ class ReelRunner:
     # The flow
 
     def _produce(self, state: ReelState) -> None:
-        catalog = Catalog(state.request.extra_tools)
+        catalog = Catalog(state.request.extra_tools, voice_ready=self.voice_ready)
         self._check_inputs(state.request, catalog)
         plan = self._plan(state, catalog)
-        self._check_plan(state.request, plan, catalog)
+        validate_plan(
+            plan, catalog, has_reference=bool(state.request.reference_video),
+            has_sound_guide=bool(state.request.sound_guide),
+        )
         self._set_status(state, "producing")
         # All keyframes come first: a keyframe that cannot pass must stop the reel before any video is paid for.
         parts = [
@@ -360,17 +383,6 @@ class ReelRunner:
         if idea is None and not (request.brief or "").strip():
             raise _ReelFailed("a reel needs an analysed trend idea or a brief")
         return idea, frames
-
-    def _check_plan(self, request: ReelRequest, plan: ReelPlan, catalog: Catalog) -> None:
-        validate_plan(
-            plan, catalog, has_reference=bool(request.reference_video), has_sound_guide=bool(request.sound_guide)
-        )
-        for scene in plan.scenes:
-            if scene.line:
-                catalog.get(VOICE_TOOL)
-            for step in scene.steps:
-                if catalog.get(step.tool).provider != "fal":
-                    raise _ReelFailed(f"scene {scene.id}: {step.tool} cannot run as a step")
 
     # Shared helpers
 
@@ -576,20 +588,27 @@ class ReelRunner:
                 self._reset_scene(state, scene.id)
                 save_state(self.data_dir, state)
 
-    def _add_to_prompts(self, state: ReelState, plan: ReelPlan, scene_ids: list[str], suffix: str) -> None:
+    def _add_to_prompts(
+        self, state: ReelState, plan: ReelPlan, scene_ids: list[str], rekeyed: set[str], suffix: str
+    ) -> None:
         for scene in plan.scenes:
             if scene.id not in scene_ids:
                 continue
+            if scene.id in rekeyed:
+                for keyframe in scene.keyframes:
+                    keyframe.setting = f"{keyframe.setting}; creator note: {suffix}"
             for step in scene.steps:
                 for item in step.inputs:
                     if item.name == "prompt" and isinstance(item.value, str):
                         item.value = f"{item.value} {suffix}"
         self._write_plan(state, plan)
 
-    def _reset_scene(self, state: ReelState, scene_id: str) -> None:
-        """Forgets a scene's tool steps and its check; its keyframes and voice stay."""
+    def _reset_scene(self, state: ReelState, scene_id: str, *, keyframes: bool = False) -> None:
+        """Forgets a scene's tool steps and its check, and its keyframes when asked; its voice stays."""
+        kinds = ("step", "keyframe") if keyframes else ("step",)
+        prefixes = tuple(f"{scene_id}/{kind}/" for kind in kinds)
         for key in list(state.steps):
-            if key.startswith(f"{scene_id}/step/") or key == f"{scene_id}/qa":
+            if key.startswith(prefixes) or key == f"{scene_id}/qa":
                 del state.steps[key]
 
     def _scene_clip(self, state: ReelState, part: _Parts, catalog: Catalog) -> Path:
