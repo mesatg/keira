@@ -50,13 +50,15 @@ def _safe(label: str, action: Callable[[], object]) -> bool:
         return False
 
 
-ALERT_TEMPLATE = "keira_alert"  # Utility template, body: "⚠️ Keira uyarısı: {{1}}"
+ALERT_TEMPLATE = "keira_alert"  # Utility template, body: "⚠️ Kısa bir haber: {{1}}
+
+— Şükrü"
 _TEMPLATE_PARAM_MAX = 900
 
 
 def _template_param(text: str) -> str:
     """Meta rejects template parameters with newlines, tabs or 4+ spaces in a row; keep it one bounded line."""
-    flat = " ".join(text.split())
+    flat = " ".join(text.split()).removeprefix("⚠️").strip()  # the template already opens with ⚠️
     return flat if len(flat) <= _TEMPLATE_PARAM_MAX else flat[: _TEMPLATE_PARAM_MAX - 1] + "…"
 
 

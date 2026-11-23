@@ -366,7 +366,7 @@ def test_morning_skipped_after_early_summary_or_decision(tmp_path):
 def test_alert_goes_through_template_first(tmp_path):
     wa = FakeWhatsApp()
     jobs._alert(wa, "⚠️ bir şey oldu")
-    assert wa.sent == [("send_template", ("keira_alert", "tr", ["⚠️ bir şey oldu"]))]
+    assert wa.sent == [("send_template", ("keira_alert", "tr", ["bir şey oldu"]))]  # template opens with ⚠️
 
 
 def test_alert_falls_back_to_text_when_template_fails(tmp_path):
