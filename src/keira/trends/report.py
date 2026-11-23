@@ -164,9 +164,17 @@ def _card(idea: TrendIdea, week: str, token: str) -> str:
     )
 
 
+LIFECYCLE_ORDER = {"peak": 0, "rising": 1, "unknown": 2, "declining": 3}
+
+
+def display_order(ideas: list[TrendIdea]) -> list[TrendIdea]:
+    """Peak trends first (they are this week's moment), then rising, unknown and declining; by score within each."""
+    return sorted(ideas, key=lambda i: (LIFECYCLE_ORDER.get(i.lifecycle, 2), -i.score))
+
+
 def _row(rank: int, idea: TrendIdea) -> str:
     return (
-        '<tr class="row">'
+        f'<tr class="row" data-id="{escape(idea.id)}">'
         f"<td>{rank}</td><td>{escape(idea.title)}</td><td>{idea.score:g}</td>"
         f"<td>{_flags(idea.countries)}</td><td>{escape(', '.join(idea.platforms))}</td>"
         f"<td>{escape(_life(idea))}</td><td>{_link_html(_links(idea))}</td></tr>"
@@ -183,7 +191,8 @@ def _page(title: str, body: str) -> str:
 
 
 def render_html(report: TrendReport) -> str:
-    analysed = [i for i in report.ideas if i.analysis is not None]
+    ordered = display_order(report.ideas)
+    analysed = [i for i in ordered if i.analysis is not None]
     notes = "".join(f"<li>{escape(n)}</li>" for n in report.notes)
     header = (
         f"<h1>Trend raporu {escape(report.week)}</h1>"
@@ -192,7 +201,7 @@ def render_html(report: TrendReport) -> str:
         + (f"<ul>{notes}</ul>" if notes else "")
     )
     cards = "".join(_card(i, report.week, report.token) for i in analysed)
-    rows = "".join(_row(n, i) for n, i in enumerate(report.ideas, 1))
+    rows = "".join(_row(n, i) for n, i in enumerate(ordered, 1))
     table = (
         "<h2>Tüm trendler</h2>"
         '<div class="tablewrap"><table><thead><tr><th>#</th><th>Başlık</th><th>Puan</th><th>Ülkeler</th>'

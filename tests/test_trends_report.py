@@ -71,7 +71,7 @@ def test_html_lists_every_idea():
     ideas[0].frame_names = ["frame_0.jpg", "frame_7.jpg"]
     html = render_html(_report(ideas))
     assert html.count('class="card"') == 18
-    assert html.count('<tr class="row">') == 40
+    assert html.count('<tr class="row"') == 40
     assert "SUMMARY-TXT" in html and "KEI-TXT" in html and "🇺🇸" in html
     assert "/trends/2026-11-08/frames/idea-0/frame_0.jpg?t=tok" in html
     assert "/trends/2026-11-08/frames/idea-0/frame_7.jpg?t=tok" in html
@@ -164,3 +164,25 @@ def test_list_weeks_newest_first(tmp_path):
 def test_render_index_links_weeks():
     html = render_index([_report([_idea(0)]), _report().model_copy(update={"week": "2026-11-01"})])
     assert "/trends/2026-11-08?t=tok" in html and "/trends/2026-11-01?t=tok" in html
+
+
+def test_peak_trends_come_first_then_rising_unknown_declining_by_score():
+    ideas = [
+        _idea(1, title="Rising high", lifecycle="rising"),
+        _idea(2, title="Declining", lifecycle="declining"),
+        _idea(3, title="Unknown", lifecycle="unknown"),
+        _idea(4, title="Peak low", lifecycle="peak"),
+        _idea(5, title="Peak lower", lifecycle="peak", analysed=True),
+        _idea(6, title="Rising low", lifecycle="rising", analysed=True),
+    ]
+    page = render_html(_report(ideas))
+    table = page[page.index("Tüm trendler"):]
+    order = [t for t in ["Peak low", "Peak lower", "Rising high", "Rising low", "Unknown", "Declining"]]
+    assert sorted(order, key=table.index) == order
+    cards = page[: page.index("Tüm trendler")]
+    assert cards.index("Peak lower") < cards.index("Rising low")
+
+
+def test_table_rows_carry_the_idea_id():
+    page = render_html(_report([_idea(1)]))
+    assert 'data-id="idea-1"' in page
