@@ -509,3 +509,12 @@ def test_a_line_without_a_voice_gets_the_free_retry():
     cat = Catalog([tool("kling_i2v")], voice_ready=False)
     assert run(fake, cat=cat) is silent and len(fake.calls) == 2
     assert "elevenlabs_tts" in text_of(fake.calls[1])
+
+
+def test_system_prompt_allows_faceless_pet_scenes_without_giving_her_a_pet():
+    from keira.reels.catalog import Catalog
+    from keira.reels.planner import _system
+
+    text = _system("persona", Catalog())
+    assert "Her face does not have to appear" in text and "keira_visible false" in text
+    assert "never one presented as her own" in text
