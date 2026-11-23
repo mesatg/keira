@@ -50,9 +50,7 @@ def _safe(label: str, action: Callable[[], object]) -> bool:
         return False
 
 
-ALERT_TEMPLATE = "keira_alert"  # Utility template, body: "⚠️ Kısa bir haber: {{1}}
-
-— Şükrü"
+ALERT_TEMPLATE = "keira_alert"  # Utility template, body: "⚠️ Kısa bir haber: {{1}}" + blank line + "— Şükrü"
 _TEMPLATE_PARAM_MAX = 900
 
 
