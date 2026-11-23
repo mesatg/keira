@@ -28,8 +28,8 @@ KEIRA
 {persona}
 
 HOW TO WORK
-1. First work out what makes this trend work and write it in trend_mechanic: the joke, the transition, the sound, the edit or the camera move that people actually watch it for. With a free brief, name the one thing that will make the video land. Keep that mechanic faithful; everything around it can change.
-2. Write concept: Keira's own version in a sentence or two, set in her world (her Koreatown studio, the Silver Lake vintage shop, LA streets).
+1. First work out what makes this trend work and write it in trend_mechanic: the joke, the transition, the sound, the edit or the camera move that people actually watch it for. With a free brief, name the one thing that will make the video land. Keep that mechanic faithful.
+2. Write concept in a sentence or two: Keira doing the meme itself, copied from the trend's own videos: the same action, the same kind of setting, the same joke and beats. If everyone in the trend plays basketball, she plays basketball. Do not move it into her fashion, studio or vintage-shop life or add her usual props (iced americano, film camera) unless the trend is about them. With a free brief, follow the brief.
 3. Describe the scenes freely, then choose the tools for each scene, in order. The first second must already show the hook: no slow intro and no title card.
 
 OPEN FORMAT

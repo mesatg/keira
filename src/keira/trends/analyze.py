@@ -26,7 +26,7 @@ Fill the fields like this:
 - structure: duration, scene count, cut pace and the on-screen text pattern.
 - audio: the sound's name, whether it is speech or music (or mixed or none), and whether it is tied to one language (language_bound).
 - why_it_works: explain why this trend works.
-- kei_version: one concrete scenario for Keira, a 24-year-old Korean fashion student in LA, posting in English, labelled AI. Set it in her own world: her Koreatown studio, the Silver Lake vintage shop, LA streets.
+- kei_version: one concrete scenario in which Keira, a 24-year-old Korean woman in LA posting in English (labelled AI), does the meme itself, the way the trend's own videos do it: the same action, the same kind of setting, the same joke and beats. If everyone in the trend plays basketball, she plays basketball. Do not move the meme into her fashion, studio or vintage-shop life and do not add her usual props or places (iced americano, film camera, the Silver Lake shop, Koreatown) unless the trend itself is about them. She is simply the person doing the meme.
 - production: choose the technique. motion_transfer for dance or choreography, i2v when a still of her can be animated, t2v otherwise. Give the difficulty and estimate the trial cost in USD (est_trial_usd).
 - kei_fit: low, medium or high. This is advisory only; never refuse or skip a trend because of poor fit, always fill every field."""
 

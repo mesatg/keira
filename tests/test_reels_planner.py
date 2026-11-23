@@ -518,3 +518,12 @@ def test_system_prompt_allows_faceless_pet_scenes_without_giving_her_a_pet():
     text = _system("persona", Catalog())
     assert "Her face does not have to appear" in text and "keira_visible false" in text
     assert "never one presented as her own" in text
+
+
+def test_system_prompt_copies_the_meme_instead_of_moving_it_into_her_life():
+    from keira.reels.catalog import Catalog
+    from keira.reels.planner import _system
+
+    text = _system("persona", Catalog())
+    assert "doing the meme itself" in text and "she plays basketball" in text
+    assert "set in her world" not in text

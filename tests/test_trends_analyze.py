@@ -176,3 +176,10 @@ def test_persona_text_uses_real_character():
     assert "LA" in text or "Los Angeles" in text
     assert "Keira" in text
     assert len(text) < 1200
+
+
+def test_kei_version_copies_the_meme_instead_of_her_world():
+    from keira.trends.analyze import SYSTEM
+
+    assert "does the meme itself" in SYSTEM and "she plays basketball" in SYSTEM
+    assert "Set it in her own world" not in SYSTEM
