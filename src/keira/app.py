@@ -292,6 +292,29 @@ def create_app(
             raise HTTPException(status_code=404)
         return FileResponse(path, media_type="image/jpeg")
 
+    @app.get("/admin/trends", dependencies=[Depends(require_admin)])
+    def admin_trends() -> dict:
+        """Every saved week with its state and private report link, so Claude can read it in chat."""
+        weeks = []
+        for w in list_weeks(settings.data_dir):
+            r = load_report(settings.data_dir, w)
+            if r is None:
+                continue
+            weeks.append({
+                "week": r.week,
+                "status": r.status,
+                "attempts": r.attempts,
+                "started_at": r.started_at.isoformat(),
+                "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+                "ideas": len(r.ideas),
+                "analysed": sum(1 for i in r.ideas if i.analysis is not None),
+                "spent_usd": round(r.spent_usd, 2),
+                "notes": r.notes,
+                "failure": r.failure,
+                "url": f"{settings.public_base_url.rstrip('/')}/trends/{r.week}?t={r.token}",
+            })
+        return {"weeks": weeks}
+
     @app.post("/admin/trends/scan", dependencies=[Depends(require_admin)])
     def admin_trends_scan(background: BackgroundTasks, force: bool = False) -> dict:
         if scan is None:

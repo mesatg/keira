@@ -86,7 +86,8 @@ def test_morning_with_only_a_post_ready_sends_the_summary_only(tmp_path):
     pinned_day(tmp_path, stories=())
     wa = FakeWhatsApp()
     jobs.morning(settings_for(tmp_path), wa, datetime(2026, 11, 4, 7, tzinfo=timezone.utc))
-    assert wa.sent == [("send_text", ("OZET",))]
+    assert [m for m, _ in wa.sent] == ["send_template", "send_text"]  # no-story alert, then the summary
+    assert wa.sent[-1] == ("send_text", ("OZET",))
 
 
 def test_reminder_ignores_post_decisions(tmp_path):

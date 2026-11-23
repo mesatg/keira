@@ -141,7 +141,7 @@ def test_regen_finish_sends_review_and_alerts_on_failure(tmp_path):
     jobs.regen_in_thread(settings, run_day, wa)(D).join(5)
     images = [s for s in wa.sent if s[0] == "send_image_with_buttons"]
     assert len(images) == 1 and "story_1" in images[0][1][1]  # story_2 failed, so only story_1 is ready
-    assert any(s[0] == "send_text" and "story_2" in s[1][0] for s in wa.sent)
+    assert any(s[0] == "send_template" and s[1][0] == "keira_alert" and "story_2" in s[1][2][0] for s in wa.sent)
 
 
 # --- I5 + minor -----------------------------------------------------------------------------

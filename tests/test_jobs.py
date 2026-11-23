@@ -59,7 +59,7 @@ def test_produce_failure_alerts_and_does_not_raise(tmp_path):
         raise RuntimeError("fal down")
 
     jobs.produce(settings_for(tmp_path), utc(2026, 11, 3, 4), run_day=boom, wa=wa)
-    assert wa.sent[0][0] == "send_text" and "RuntimeError" in wa.sent[0][1][0]
+    assert wa.sent[0][0] == "send_template" and "RuntimeError" in wa.sent[0][1][2][0]
 
 
 def test_morning_order_template_summary_buttons(tmp_path):
@@ -106,7 +106,8 @@ def test_morning_without_ready_items_sends_failure_summary_only(tmp_path):
     write_summary(tmp_path, "HATA OZET")
     wa = FakeWhatsApp()
     jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
-    assert wa.sent == [("send_text", ("HATA OZET",))]
+    assert [m for m, _ in wa.sent] == ["send_template", "send_text"]  # alert, then the summary
+    assert wa.sent[-1] == ("send_text", ("HATA OZET",))
 
 
 def test_morning_target_is_istanbul_date_across_dst(tmp_path):
@@ -199,7 +200,7 @@ def test_refresh_failure_alerts_when_near_expiry(tmp_path):
     wa = FakeWhatsApp()
     ig = FakeInstagram(fail_on={"refresh_token": InstagramError("nope")})
     jobs.refresh_ig_token(settings_for(tmp_path), ig, wa, utc(2026, 11, 3))
-    assert wa.sent and wa.sent[0][0] == "send_text"
+    assert wa.sent and wa.sent[0][0] == "send_template" and wa.sent[0][1][0] == "keira_alert"
 
 
 def test_refresh_failure_silent_when_far_from_expiry(tmp_path):
@@ -357,3 +358,48 @@ def test_morning_skipped_after_early_summary_or_decision(tmp_path):
     approval.apply_decision(tmp_path, D, "story_1", "approved")
     jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
     assert wa.sent == []
+
+
+# --- alerts reach the user outside the 24h window (template first) ---------------------------
+
+
+def test_alert_goes_through_template_first(tmp_path):
+    wa = FakeWhatsApp()
+    jobs._alert(wa, "⚠️ bir şey oldu")
+    assert wa.sent == [("send_template", ("keira_alert", "tr", ["⚠️ bir şey oldu"]))]
+
+
+def test_alert_falls_back_to_text_when_template_fails(tmp_path):
+    wa = FakeWhatsApp(fail_on={"send_template": WhatsAppError("no template")})
+    jobs._alert(wa, "⚠️ bir şey oldu")
+    assert [m for m, _ in wa.sent] == ["send_template", "send_text"]
+    assert wa.sent[1][1][0] == "⚠️ bir şey oldu"
+
+
+def test_alert_template_param_is_single_line_and_bounded(tmp_path):
+    wa = FakeWhatsApp()
+    jobs._alert(wa, "satır1\nsatır2\t   x" + "y" * 2000)
+    param = wa.sent[0][1][2][0]
+    assert "\n" not in param and "\t" not in param and "    " not in param and len(param) <= 900
+
+
+def test_produce_failure_names_exhausted_claude_credit(tmp_path):
+    from keira.claude_gateway import ClaudeUnavailable
+
+    wa = FakeWhatsApp()
+
+    def broke(d):
+        raise ClaudeUnavailable("Error code: 400 - Your credit balance is too low to access the Anthropic API.")
+
+    jobs.produce(settings_for(tmp_path), utc(2026, 11, 3, 4), run_day=broke, wa=wa)
+    text = wa.sent[0][1][2][0]
+    assert "Anthropic" in text and "kredi" in text
+
+
+def test_morning_without_ready_items_alerts_via_template_then_summary(tmp_path):
+    make_day(tmp_path, D, ready=False)
+    write_summary(tmp_path, "HATA OZET")
+    wa = FakeWhatsApp()
+    jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
+    assert wa.sent[0][0] == "send_template" and wa.sent[0][1][0] == "keira_alert"
+    assert wa.sent[-1] == ("send_text", ("HATA OZET",))

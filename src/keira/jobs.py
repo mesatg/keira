@@ -50,8 +50,33 @@ def _safe(label: str, action: Callable[[], object]) -> bool:
         return False
 
 
+ALERT_TEMPLATE = "keira_alert"  # Utility template, body: "⚠️ Keira uyarısı: {{1}}"
+_TEMPLATE_PARAM_MAX = 900
+
+
+def _template_param(text: str) -> str:
+    """Meta rejects template parameters with newlines, tabs or 4+ spaces in a row; keep it one bounded line."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= _TEMPLATE_PARAM_MAX else flat[: _TEMPLATE_PARAM_MAX - 1] + "…"
+
+
 def _alert(wa, text: str) -> None:
-    _safe("alert", lambda: wa.send_text(text))
+    """Send an alert that also reaches the user outside WhatsApp's 24h window.
+
+    Free-form text is only delivered within 24h of the user's last message, and Meta still accepts it
+    outside that window, so a text-only alert can vanish without an error. The approved template goes
+    first; plain text is the fallback when the template call itself fails.
+    """
+    if not _safe("alert template", lambda: wa.send_template(ALERT_TEMPLATE, "tr", [_template_param(text)])):
+        _safe("alert", lambda: wa.send_text(text))
+
+
+def describe_failure(e: Exception) -> str:
+    """A short Turkish reason for an alert; names the causes the user can fix themselves."""
+    detail = str(e).lower()
+    if "credit balance is too low" in detail:
+        return "Anthropic API kredisi bitti — console.anthropic.com → Plans & Billing'den kredi yükle"
+    return type(e).__name__
 
 
 def produce_target(now_utc: datetime) -> date:
@@ -92,7 +117,7 @@ def produce(settings: Settings, now_utc: datetime, *, run_day: Callable[[date], 
         ensure_media_tokens(settings.data_dir, d)
     except Exception as e:  # noqa: BLE001 - never crash the scheduler
         log.exception("produce failed for %s", d)
-        _alert(wa, f"⚠️ {d.isoformat()} üretimi başarısız: {type(e).__name__}")
+        _alert(wa, f"⚠️ {d.isoformat()} üretimi başarısız: {describe_failure(e)}")
 
 
 def morning(settings: Settings, wa, now_utc: datetime) -> None:
@@ -102,6 +127,7 @@ def morning(settings: Settings, wa, now_utc: datetime) -> None:
         return  # the user woke up early and already has the day: no second "good morning"
     summary = _summary(data_dir, d)
     if not _ready_items(data_dir, d):
+        _alert(wa, f"⚠️ {d.isoformat()}: bugün onaya hazır story yok. Ayrıntılar bir sonraki mesajda.")
         _safe("failure summary", lambda: wa.send_text(summary))
         return
     line = _count_line(data_dir, d)
@@ -249,7 +275,7 @@ def regen_in_thread(settings: Settings, run_day: Callable[[date], object], wa) -
                     _after_regen(settings, wa, d)
                 except Exception as e:  # noqa: BLE001
                     log.exception("regeneration failed for %s", d)
-                    _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi başarısız: {type(e).__name__}")
+                    _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi başarısız: {describe_failure(e)}")
                 with state_lock:
                     if not again[0]:
                         del workers[d]
