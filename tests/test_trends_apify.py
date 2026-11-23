@@ -298,3 +298,10 @@ def test_run_actor_usage_estimate_is_capped_at_max_usd(tmp_path):
     gw = _gateway(tmp_path, handler)
     gw.run_actor(ACTOR, {}, max_usd=0.06, label="l", unit_usd=0.01)
     assert _last_row(tmp_path)["usd"] == pytest.approx(0.06)
+
+
+def test_storage_headers_only_for_apify_api_host(tmp_path):
+    gw = _gateway(tmp_path, lambda r: None)
+    assert gw.storage_headers("https://api.apify.com/v2/key-value-stores/s/records/v.mp4")["Authorization"].startswith("Bearer ")
+    assert gw.storage_headers("https://v16.tiktokcdn.com/v.mp4") is None
+    assert gw.storage_headers("https://api.apify.com.evil.example/v.mp4") is None

@@ -169,3 +169,14 @@ def test_download_deadline_exceeded_leaves_no_file(tmp_path, monkeypatch):
     with pytest.raises(MediaError):
         download("https://x/v.mp4", dest, client=client, max_seconds=120.0)
     assert not dest.exists()
+
+
+def test_download_sends_given_headers(tmp_path):
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("Authorization")
+        return httpx.Response(200, content=b"abc")
+
+    download("https://x/v.mp4", tmp_path / "v.mp4", client=_client(handler), headers={"Authorization": "Bearer t"})
+    assert seen["auth"] == "Bearer t"

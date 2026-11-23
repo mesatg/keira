@@ -1,6 +1,8 @@
 """Weekly trend scan: collect from Apify, score, analyse the top ideas, all within the weekly budget."""
 import contextlib
+import logging
 import json
+import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,6 +39,8 @@ FRAMES_PER_SAMPLE = 5
 STALE_RUNNING = timedelta(hours=2)
 # trend type -> APIFY_LIMITS key for its maxResults
 TIKTOK_KINDS = {"hashtag": "tiktok_hashtags", "sound": "tiktok_sounds", "video": "tiktok_videos"}
+
+log = logging.getLogger(__name__)
 
 
 def _sample_unit_usd() -> float:
@@ -184,7 +188,11 @@ def analyze_one(
         for i, sample in enumerate(samples):
             video = tmp / f"video_{i}.mp4"
             try:
-                download(sample.download_url, video)
+                auth = getattr(apify, "storage_headers", lambda _url: None)(sample.download_url)
+                if auth:
+                    download(sample.download_url, video, headers=auth)
+                else:
+                    download(sample.download_url, video)
                 extracted = extract_frames(video, tmp / f"s{i}", FRAMES_PER_SAMPLE)
                 text = transcript(sample, video, fal)
             except MediaError:
@@ -207,7 +215,8 @@ def analyze_one(
         idea.analysis = analysis
         idea.frame_names = names
         idea.analysis_note = None
-    except (ApifyError, MediaError, ClaudeError, OSError):
+    except (ApifyError, MediaError, ClaudeError, OSError) as exc:
+        log.warning("trend idea %s not analysed: %s: %s", idea.id, type(exc).__name__, re.sub(r"\?\S*", "", str(exc))[:200])
         _failed(idea, ANALYSIS_FAILED)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

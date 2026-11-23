@@ -15,7 +15,7 @@ class MediaError(Exception):
 
 def download(
     url: str, dest: Path, *, client: httpx.Client | None = None, max_bytes: int = 80_000_000,
-    max_seconds: float = 120.0,
+    max_seconds: float = 120.0, headers: dict[str, str] | None = None,
 ) -> Path:
     """Stream url to dest, refusing anything over max_bytes; never leaves a partial file."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -23,7 +23,7 @@ def download(
     deadline = time.monotonic() + max_seconds
     http = client or httpx.Client(follow_redirects=True, timeout=60)
     try:
-        with http.stream("GET", url) as response:
+        with http.stream("GET", url, headers=headers) as response:
             response.raise_for_status()
             declared = response.headers.get("Content-Length")
             if declared and declared.isdigit() and int(declared) > max_bytes:

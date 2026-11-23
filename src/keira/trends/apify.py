@@ -1,4 +1,5 @@
 import json
+from urllib.parse import urlsplit
 import sys
 import time
 from datetime import datetime, timezone
@@ -31,6 +32,13 @@ class ApifyGateway:
         self._headers = {"Authorization": f"Bearer {settings.apify_token}"}
         self._client = client or httpx.Client(timeout=400)
         self.ledger_path = ledger_path or settings.data_dir / "ledger.jsonl"
+
+    def storage_headers(self, url: str) -> dict[str, str] | None:
+        """Auth for downloading an Apify storage record (a sample video), never sent to any other host.
+
+        Restricted-access accounts answer 403 to anonymous key-value store reads.
+        """
+        return dict(self._headers) if urlsplit(url).hostname == "api.apify.com" else None
 
     def _append_ledger(self, entry: dict) -> None:
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)

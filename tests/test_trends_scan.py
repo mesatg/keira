@@ -680,3 +680,28 @@ def test_run_without_reported_usage_does_not_starve_later_runs(tmp_path):
     assert report.status == "done", report.notes
     first = json.loads((tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert first["usd"] < 1.0  # the start fee plus per-result estimate, not the whole 5 $ remainder
+
+
+def test_apify_storage_samples_download_with_the_apify_token(tmp_path, monkeypatch):
+    """Apify key-value store records answer 403 without the token on restricted-access accounts."""
+    apify = _apify(tmp_path)
+    report, _ = _run(tmp_path, apify)
+    idea = report.ideas[0]
+    _with_samples(idea, n=2)
+    for s in idea.signals:
+        for k, v in enumerate(s.sample_videos):
+            v.download_url = f"https://api.apify.com/v2/key-value-stores/s/records/v{k}.mp4" if k == 0 else "https://cdn.example/v.mp4"
+    calls = []
+
+    def download(url: str, dest: Path, headers=None) -> Path:
+        calls.append((url, headers))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"video")
+        return dest
+
+    monkeypatch.setattr(scan, "download", download)
+    apify.storage_headers = lambda url: {"Authorization": "Bearer t"} if url.startswith("https://api.apify.com/") else None
+    scan.analyze_one(report, idea, data_dir=tmp_path, apify=apify, claude=FakeClaude([_analysis()]), fal=FakeGateway([{"text": "t"}] * 5))
+
+    assert ("https://api.apify.com/v2/key-value-stores/s/records/v0.mp4", {"Authorization": "Bearer t"}) in calls
+    assert all(h is None for u, h in calls if not u.startswith("https://api.apify.com/"))
