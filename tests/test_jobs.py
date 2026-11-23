@@ -373,7 +373,7 @@ def test_alert_falls_back_to_text_when_template_fails(tmp_path):
     wa = FakeWhatsApp(fail_on={"send_template": WhatsAppError("no template")})
     jobs._alert(wa, "2026-11-25 story üretimi", "API kredisi bitti")
     assert [m for m, _ in wa.sent] == ["send_template", "send_text"]
-    assert wa.sent[1][1][0] == "⚠️ 2026-11-25 story üretimi tamamlanamadı: API kredisi bitti"
+    assert wa.sent[1][1][0] == "⚠️ Efendim, 2026-11-25 story üretimi tamamlanamadı: API kredisi bitti"
 
 
 def test_alert_template_params_are_single_line_and_bounded(tmp_path):

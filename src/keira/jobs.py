@@ -70,14 +70,14 @@ def _alert(wa, what: str, why: str) -> None:
     """
     params = [_template_param(what), _template_param(why)]
     if not _safe("alert template", lambda: wa.send_template(ALERT_TEMPLATE, "tr", params)):
-        _safe("alert", lambda: wa.send_text(f"⚠️ {what} tamamlanamadı: {why}"))
+        _safe("alert", lambda: wa.send_text(f"⚠️ Efendim, {what} tamamlanamadı: {why}"))
 
 
 def describe_failure(e: Exception) -> str:
     """A short Turkish reason for an alert; names the causes the user can fix themselves."""
     detail = str(e).lower()
     if "credit balance is too low" in detail:
-        return "Anthropic API kredisi bitti — console.anthropic.com → Plans & Billing'den kredi yükle"
+        return "Anthropic API kredisi bitti, console.anthropic.com'dan kredi yüklemeniz gerekiyor efendim"
     return type(e).__name__
 
 
@@ -129,7 +129,7 @@ def morning(settings: Settings, wa, now_utc: datetime) -> None:
         return  # the user woke up early and already has the day: no second "good morning"
     summary = _summary(data_dir, d)
     if not _ready_items(data_dir, d):
-        _alert(wa, f"{d.isoformat()} story hazırlığı", "onaya hazır story yok, ayrıntılar bir sonraki mesajda")
+        _alert(wa, f"{d.isoformat()} story hazırlığı", "onaya hazır story yok, ayrıntıları hemen ardından gönderiyorum efendim")
         _safe("failure summary", lambda: wa.send_text(summary))
         return
     line = _count_line(data_dir, d)
@@ -196,7 +196,7 @@ def refresh_ig_token(settings: Settings, ig, wa, now_utc: datetime) -> None:
         log.exception("instagram token refresh failed")
         expiry = _stored_expiry(settings)
         if expiry is None or expiry - now_utc <= TOKEN_ALERT_WINDOW:
-            _alert(wa, "Instagram token yenileme", f"{type(e).__name__}, token'ın süresi dolmak üzere olabilir")
+            _alert(wa, "Instagram token yenileme", f"{type(e).__name__}, token'ın süresi dolmak üzere olabilir efendim")
 
 
 def collect_story_insights(settings: Settings, ig, now_utc: datetime) -> None:
