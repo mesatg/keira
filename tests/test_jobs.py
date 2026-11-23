@@ -59,7 +59,7 @@ def test_produce_failure_alerts_and_does_not_raise(tmp_path):
         raise RuntimeError("fal down")
 
     jobs.produce(settings_for(tmp_path), utc(2026, 11, 3, 4), run_day=boom, wa=wa)
-    assert wa.sent[0][0] == "send_template" and "RuntimeError" in wa.sent[0][1][2][0]
+    assert wa.sent[0][0] == "send_template" and "RuntimeError" in wa.sent[0][1][2][1]
 
 
 def test_morning_order_template_summary_buttons(tmp_path):
@@ -365,22 +365,22 @@ def test_morning_skipped_after_early_summary_or_decision(tmp_path):
 
 def test_alert_goes_through_template_first(tmp_path):
     wa = FakeWhatsApp()
-    jobs._alert(wa, "⚠️ bir şey oldu")
-    assert wa.sent == [("send_template", ("keira_alert", "tr", ["bir şey oldu"]))]  # template opens with ⚠️
+    jobs._alert(wa, "2026-11-25 story üretimi", "API kredisi bitti")
+    assert wa.sent == [("send_template", ("keira_alert", "tr", ["2026-11-25 story üretimi", "API kredisi bitti"]))]
 
 
 def test_alert_falls_back_to_text_when_template_fails(tmp_path):
     wa = FakeWhatsApp(fail_on={"send_template": WhatsAppError("no template")})
-    jobs._alert(wa, "⚠️ bir şey oldu")
+    jobs._alert(wa, "2026-11-25 story üretimi", "API kredisi bitti")
     assert [m for m, _ in wa.sent] == ["send_template", "send_text"]
-    assert wa.sent[1][1][0] == "⚠️ bir şey oldu"
+    assert wa.sent[1][1][0] == "⚠️ 2026-11-25 story üretimi tamamlanamadı: API kredisi bitti"
 
 
-def test_alert_template_param_is_single_line_and_bounded(tmp_path):
+def test_alert_template_params_are_single_line_and_bounded(tmp_path):
     wa = FakeWhatsApp()
-    jobs._alert(wa, "satır1\nsatır2\t   x" + "y" * 2000)
-    param = wa.sent[0][1][2][0]
-    assert "\n" not in param and "\t" not in param and "    " not in param and len(param) <= 900
+    jobs._alert(wa, "iş", "satır1\nsatır2\t   x" + "y" * 2000)
+    param = wa.sent[0][1][2][1]
+    assert "\n" not in param and "\t" not in param and "    " not in param and len(param) <= 400
 
 
 def test_produce_failure_names_exhausted_claude_credit(tmp_path):
@@ -392,8 +392,8 @@ def test_produce_failure_names_exhausted_claude_credit(tmp_path):
         raise ClaudeUnavailable("Error code: 400 - Your credit balance is too low to access the Anthropic API.")
 
     jobs.produce(settings_for(tmp_path), utc(2026, 11, 3, 4), run_day=broke, wa=wa)
-    text = wa.sent[0][1][2][0]
-    assert "Anthropic" in text and "kredi" in text
+    what, why = wa.sent[0][1][2]
+    assert "story üretimi" in what and "Anthropic" in why and "kredi" in why
 
 
 def test_morning_without_ready_items_alerts_via_template_then_summary(tmp_path):

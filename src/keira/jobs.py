@@ -50,25 +50,27 @@ def _safe(label: str, action: Callable[[], object]) -> bool:
         return False
 
 
-ALERT_TEMPLATE = "keira_alert"  # Utility template, body: "⚠️ Kısa bir haber: {{1}}" + blank line + "— Şükrü"
-_TEMPLATE_PARAM_MAX = 900
+# Utility template, body: "⚠️ Keira hesabındaki {{1}} işlemi tamamlanamadı. Sebep: {{2}}" + blank line + "— Şükrü"
+ALERT_TEMPLATE = "keira_alert"
+_TEMPLATE_PARAM_MAX = 400
 
 
 def _template_param(text: str) -> str:
     """Meta rejects template parameters with newlines, tabs or 4+ spaces in a row; keep it one bounded line."""
-    flat = " ".join(text.split()).removeprefix("⚠️").strip()  # the template already opens with ⚠️
+    flat = " ".join(text.split())
     return flat if len(flat) <= _TEMPLATE_PARAM_MAX else flat[: _TEMPLATE_PARAM_MAX - 1] + "…"
 
 
-def _alert(wa, text: str) -> None:
-    """Send an alert that also reaches the user outside WhatsApp's 24h window.
+def _alert(wa, what: str, why: str) -> None:
+    """Tell the user that `what` did not complete because of `why`, also outside WhatsApp's 24h window.
 
     Free-form text is only delivered within 24h of the user's last message, and Meta still accepts it
     outside that window, so a text-only alert can vanish without an error. The approved template goes
     first; plain text is the fallback when the template call itself fails.
     """
-    if not _safe("alert template", lambda: wa.send_template(ALERT_TEMPLATE, "tr", [_template_param(text)])):
-        _safe("alert", lambda: wa.send_text(text))
+    params = [_template_param(what), _template_param(why)]
+    if not _safe("alert template", lambda: wa.send_template(ALERT_TEMPLATE, "tr", params)):
+        _safe("alert", lambda: wa.send_text(f"⚠️ {what} tamamlanamadı: {why}"))
 
 
 def describe_failure(e: Exception) -> str:
@@ -117,7 +119,7 @@ def produce(settings: Settings, now_utc: datetime, *, run_day: Callable[[date], 
         ensure_media_tokens(settings.data_dir, d)
     except Exception as e:  # noqa: BLE001 - never crash the scheduler
         log.exception("produce failed for %s", d)
-        _alert(wa, f"⚠️ {d.isoformat()} üretimi başarısız: {describe_failure(e)}")
+        _alert(wa, f"{d.isoformat()} story üretimi", describe_failure(e))
 
 
 def morning(settings: Settings, wa, now_utc: datetime) -> None:
@@ -127,7 +129,7 @@ def morning(settings: Settings, wa, now_utc: datetime) -> None:
         return  # the user woke up early and already has the day: no second "good morning"
     summary = _summary(data_dir, d)
     if not _ready_items(data_dir, d):
-        _alert(wa, f"⚠️ {d.isoformat()}: bugün onaya hazır story yok. Ayrıntılar bir sonraki mesajda.")
+        _alert(wa, f"{d.isoformat()} story hazırlığı", "onaya hazır story yok, ayrıntılar bir sonraki mesajda")
         _safe("failure summary", lambda: wa.send_text(summary))
         return
     line = _count_line(data_dir, d)
@@ -194,7 +196,7 @@ def refresh_ig_token(settings: Settings, ig, wa, now_utc: datetime) -> None:
         log.exception("instagram token refresh failed")
         expiry = _stored_expiry(settings)
         if expiry is None or expiry - now_utc <= TOKEN_ALERT_WINDOW:
-            _alert(wa, f"⚠️ Instagram token yenilenemedi ({type(e).__name__}); süresi dolmak üzere olabilir.")
+            _alert(wa, "Instagram token yenileme", f"{type(e).__name__}, token'ın süresi dolmak üzere olabilir")
 
 
 def collect_story_insights(settings: Settings, ig, now_utc: datetime) -> None:
@@ -255,7 +257,7 @@ def _after_regen(settings: Settings, wa, d: date) -> None:
         i.id for i in plan.items if approval.is_story(i.id) and statuses.get(i.id, {}).get("status") != "ready"
     ] if plan else []
     if missing:
-        _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi tamamlandı ama hazır olmayan öğeler var: {', '.join(missing)}")
+        _alert(wa, f"{d.isoformat()} yeniden üretimi", f"hazır olmayan öğeler var: {', '.join(missing)}")
 
 
 def regen_in_thread(settings: Settings, run_day: Callable[[date], object], wa) -> Callable[[date], threading.Thread]:
@@ -275,7 +277,7 @@ def regen_in_thread(settings: Settings, run_day: Callable[[date], object], wa) -
                     _after_regen(settings, wa, d)
                 except Exception as e:  # noqa: BLE001
                     log.exception("regeneration failed for %s", d)
-                    _alert(wa, f"⚠️ {d.isoformat()} yeniden üretimi başarısız: {describe_failure(e)}")
+                    _alert(wa, f"{d.isoformat()} yeniden üretimi", describe_failure(e))
                 with state_lock:
                     if not again[0]:
                         del workers[d]
