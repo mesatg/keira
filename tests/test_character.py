@@ -68,7 +68,7 @@ def test_selfie_framing_puts_camera_hint_first():
     s = Scene(setting="grocery aisle", outfit="hoodie", lighting="fluorescent",
               framing="selfie at arm's length in the aisle", expression="smirk")
     p = build_prompt(c, s, use_trigger=True)
-    assert p.startswith("photo of k3ira woman, smartphone front-camera selfie she takes herself")
+    assert p.startswith("photo of k3ira woman, close-up selfie she takes herself")
 
 
 def test_mirror_selfie_hint_and_no_hint_for_friend_shot():
@@ -92,3 +92,10 @@ def test_mirror_selfie_shows_the_mirror_frame():
     c = load_character()
     s = Scene(setting="entryway", outfit="coat", lighting="day", framing="full-body mirror selfie", expression="calm")
     assert "mirror's frame and edge clearly visible" in build_prompt(c, s, use_trigger=False)
+
+
+def test_selfie_hint_never_names_the_phone():
+    from keira.character import SELFIE_HINT
+
+    assert "phone" not in SELFIE_HINT.replace("no phone visible", "")
+    assert "cut off by the frame" in SELFIE_HINT and "no phone visible" in SELFIE_HINT

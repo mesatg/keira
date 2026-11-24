@@ -20,9 +20,11 @@ class Scene(BaseModel):
     capture: Literal["clean", "soft_focus", "motion_blur", "shaky", "grainy_low_light", "washed_out"] = "clean"
 
 
+# The phone itself is never named: naming it made the model draw a second phone in her hand or a mirror shot.
 SELFIE_HINT = (
-    "smartphone front-camera selfie she takes herself, one arm extended toward the camera holding the phone "
-    "just out of frame, her face close to the lens, slightly high angle, wide-angle phone lens"
+    "close-up selfie she takes herself, her outstretched arm reaching toward the viewer and cut off by the frame "
+    "edge, her face close to the lens in the upper half of the frame, slightly high angle, wide-angle front-camera "
+    "perspective, no phone visible in the frame"
 )
 MIRROR_SELFIE_HINT = (
     "mirror selfie: the photo shows her reflection in a mirror, the mirror's frame and edge clearly visible "
