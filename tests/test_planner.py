@@ -122,7 +122,7 @@ def test_system_prompt_is_stable():
     a, b = build_system_prompt(c), build_system_prompt(c)
     assert a == b
     assert "2026" not in a
-    for needle in ("left cheek", "#virtualcreator", "no politics", "Reels idea:", "40 characters", "300 characters", "overlay_position", "post_1", "front-camera selfie at arm's length"):
+    for needle in ("#virtualcreator", "no politics", "Reels idea:", "40 characters", "300 characters", "overlay_position", "post_1", "front-camera selfie at arm's length"):
         assert needle in a
 
 

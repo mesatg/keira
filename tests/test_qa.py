@@ -73,23 +73,20 @@ def test_unknown_suffix_rejected(tmp_path):
 
 
 def test_system_prompt_mentions_key_rules():
-    assert "beauty mark" in QA_SYSTEM
-    assert "viewer's right" in QA_SYSTEM
+    assert "no defined beauty mark" in QA_SYSTEM and "left cheek" not in QA_SYSTEM.lower()
     assert "passed" in QA_SYSTEM
-    for word in ("text", "left_cheek", "not_visible", "ear cuff"):
+    for word in ("text", "not_visible", "ear cuff"):
         assert word in QA_SYSTEM
 
 
-def test_right_cheek_forces_fail_and_mirror_issue(tmp_path):
+def test_beauty_mark_side_never_fails(tmp_path):
     ref = tmp_path / "ref.webp"
     cand = tmp_path / "cand.png"
     ref.write_bytes(b"r")
     cand.write_bytes(b"c")
     claude = FakeClaude([result(passed=True, beauty_mark="right_cheek", issues=[])])
     out = check_image(claude, ref, cand, item())
-    assert out.passed is False
-    assert out.issues == ["beauty mark on wrong cheek"]
-    assert only_mirror_issue(out) is True
+    assert out.passed is True and out.issues == []
 
 
 @pytest.mark.parametrize(
@@ -118,9 +115,9 @@ def test_not_same_person_forces_fail(tmp_path):
     assert r.passed is False and any("different person" in i for i in r.issues)
 
 
-def test_system_prompt_requires_single_subtle_mark():
-    assert "exactly one" in QA_SYSTEM
-    assert "extra mole" in QA_SYSTEM
+def test_small_moles_are_fine_only_conspicuous_spots_fail():
+    assert "small natural moles" in QA_SYSTEM
+    assert "extra mole" not in QA_SYSTEM
     assert "mole too prominent" in QA_SYSTEM
 
 
@@ -186,7 +183,8 @@ def test_qa_checks_hand_anatomy_carefully():
 
 
 def test_qa_allows_meaningful_text_but_not_brands():
-    assert "meaningful background text is fine" in QA_SYSTEM
+    assert "background text makes a photo realistic and is fine" in QA_SYSTEM
+    assert "draws the eye" in QA_SYSTEM
     assert "brand visible" in QA_SYSTEM and "garbled text" in QA_SYSTEM
 
 
@@ -208,3 +206,11 @@ def test_hand_and_mirror_issues_force_fail(tmp_path, issue):
     cand.write_bytes(b"c")
     out = check_image(FakeClaude([result(passed=True, issues=[issue])]), ref, cand, item())
     assert out.passed is False and issue in QA_SYSTEM
+
+
+def test_character_and_prompts_no_longer_carry_a_beauty_mark():
+    from keira.character import load_character
+    from keira.reels.quality import FINAL_SYSTEM, SCENE_SYSTEM
+
+    assert not any("beauty mark" in t for t in load_character().fixed_traits)
+    assert "beauty mark" not in SCENE_SYSTEM and "beauty mark" not in FINAL_SYSTEM

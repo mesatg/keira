@@ -76,7 +76,7 @@ ON-SCREEN TEXT
 - Place it where it covers nothing important. When her face fills the upper half of the frame, use "bottom".
 
 KEYFRAMES
-- A keyframe scene only varies setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible and capture. Never put facial features, hair, skin or the beauty mark in any field; the renderer adds them.
+- A keyframe scene only varies setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible and capture. Never put facial features, hair or skin in any field; the renderer adds them.
 - She is dressed for today's LA weather: pick the outfit from the weather line. Warm or mild days get light clothes (tees, tanks, light dresses, skirts, linen, denim); a cool evening adds a light jacket or thin cardigan; knit sweaters, hoodies and cozy layers only when it is genuinely cold (below about 15 C / 60 F) or rainy. Never a sweater on a warm day. If the weather is "unknown", make no weather claim and dress her for a mild day.
 - Natural but confident: she knows her angles and owns the frame (chin slightly up, hand on her hip, an over-the-shoulder look, walking toward the camera, leaning on a wall, a direct steady gaze into the lens). Confident, never stiff or catalog-like.
 - Her hands never just hang at her sides: give each visible scene one natural gesture that fits the moment and write it in expression with the face. Keep hands easy to render: one simple object or a relaxed hand.

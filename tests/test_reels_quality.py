@@ -95,7 +95,7 @@ def test_scene_prompt_covers_face_hands_and_goal(tmp_path):
     check_scene(claude, ref, clip, _planned(), tmp_path / "w", reel_id="r1", run=FakeRun())
     call = claude.calls[0]
     text = (call["system"] + " " + _texts(call)).lower()
-    for word in ("beauty mark", "left cheek", "hands", "warp", "lettering", "motion", "she flips a pancake"):
+    for word in ("same face", "hands", "warp", "lettering", "motion", "she flips a pancake"):
         assert word in text
 
 

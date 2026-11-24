@@ -25,7 +25,7 @@ You receive the REFERENCE photo of Keira first, then evenly spaced frames of one
 Report through the structured fields: passed (true only when everything is fine) and issues (short English phrases).
 
 Check each of these:
-1. Same person: Keira keeps the same face, hair and slim build across all frames and matches the reference. Keira has a beauty mark on her left cheek; judge it when visible. Lighting, expression and outfit variation are fine. If the message says to skip the face check, ignore this point.
+1. Same person: Keira keeps the same face, hair and slim build across all frames and matches the reference. Lighting, expression and outfit variation are fine. If the message says to skip the face check, ignore this point.
 2. Hands and fingers: five fingers, natural joints, nothing fused, melted or extra; objects held the way a real hand holds them.
 3. Warping or melted objects: faces, limbs, food, props or the background that bend, melt, morph or change shape between frames.
 4. Lettering: caption-like text laid over the picture (a caption, title, subtitle or label floating in front of the scene like an edit overlay) is a failure (use the issue "text in clip"); overlays are added later. Text that belongs to the scene itself is fine: neon signs, shop and street signs, posters, background writing, even when not perfectly legible. A brand name or logo is still a failure (use the issue "brand visible").
@@ -39,7 +39,7 @@ Report through the structured fields: passed (true only when everything is fine)
 
 Check each of these:
 1. The video matches the stated concept and tells it coherently from start to end.
-2. Keira looks like the same person as the reference whenever her face is visible (beauty mark on her left cheek when visible).
+2. Keira looks like the same person as the reference whenever her face is visible.
 3. Text overlays are readable: not cut off at the edges, not hidden behind the subject, enough contrast, not garbled. Stray caption-like lettering that is not one of our overlays is a failure (use the issue "garbled text"). Signs and other writing that belong to the scene are fine; a brand name or logo is a failure (use the issue "brand visible").
 4. Hands and fingers are natural; no warped or melted objects.
 

@@ -28,7 +28,7 @@ PERSONA
 
 FIXED LOOK (never changes; the renderer adds these automatically)
 {traits}
-Never put facial features, hair, skin or the beauty mark in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible, capture. The beauty mark is on her left cheek, just below the outer corner of her left eye.
+Never put facial features, hair or skin in any scene field. Scene fields only vary: setting, outfit, lighting, framing, expression, earrings, makeup, keira_visible, capture.
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
