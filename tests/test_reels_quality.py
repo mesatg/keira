@@ -251,3 +251,11 @@ def test_final_probe_failure_is_a_failed_verdict(tmp_path):
     verdict = check_final(claude, ref, clip, _plan(), tmp_path / "w", reel_id="r1", run=broken)
     assert not verdict.passed and "could not read" in verdict.issues[0]
     assert claude.calls == []
+
+
+def test_scene_prompt_allows_background_signs_but_not_caption_text():
+    from keira.reels.quality import FINAL_SYSTEM, SCENE_SYSTEM
+
+    assert "neon signs" in SCENE_SYSTEM and "caption-like text" in SCENE_SYSTEM
+    assert "any text, letters, logos or captions anywhere in the clip is a failure" not in SCENE_SYSTEM
+    assert "brand visible" in SCENE_SYSTEM and "Signs and other writing that belong to the scene are fine" in FINAL_SYSTEM

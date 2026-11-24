@@ -71,7 +71,7 @@ edits uses only these operations, on the listed scene ids: trim (start_s, end_s,
 - A lip-synced scene (a step uses $voice or $sound_guide) keeps its timing: never speed it, reverse it or trim its start.
 
 ON-SCREEN TEXT
-- On-screen text exists only as overlays, added in the edit with our own font, so never ask a video model to write text: no captions, titles, labels or letters in a video prompt, and none asked for in a keyframe. Nothing is written on her clothes.
+- On-screen text exists only as overlays, added in the edit with our own font, so never ask a video model to write text: no captions, titles, labels or letters in a video prompt, and none asked for in a keyframe. Signs and writing that belong to the setting (neon signs, shop signs, posters) may appear on their own and are fine. Nothing is written on her clothes.
 - Each overlay names a scene and is timed in seconds after edits, counted from the start of the scene as it finally plays: start_s is before the scene ends and end_s is after start_s. Her voice: lowercase, at most 40 characters, often 2-6 words, casual, no emoji (the font cannot draw them).
 - Place it where it covers nothing important. When her face fills the upper half of the frame, use "bottom".
 
