@@ -74,9 +74,9 @@ def test_midday_and_afternoon_are_optional_morning_and_evening_required():
 
 def test_overlay_too_long_and_optional():
     p = valid_monday()
-    p.items[0].overlay_text = "x" * 41
+    p.items[0].overlay_text = "x" * 33
     assert has(validate_day_plan(p, post_day=True), "40")
-    p.items[0].overlay_text = "x" * 40
+    p.items[0].overlay_text = "x" * 32
     assert validate_day_plan(p, post_day=True) == []
     p.items[0].overlay_text = None
     assert validate_day_plan(p, post_day=True) == []

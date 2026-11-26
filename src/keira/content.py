@@ -7,7 +7,7 @@ from pydantic import BaseModel, field_validator
 from keira.character import Scene
 from keira.schedule import FEED_TIME, STORY_SLOTS, slot_of
 
-MAX_OVERLAY = 40
+MAX_OVERLAY = 32
 MAX_CAPTION = 300
 REQUIRED_SLOTS = ("morning", "evening")
 CAPTION_TAG = "#virtualcreator"
@@ -43,7 +43,7 @@ class PlannedItem(BaseModel):
     kind: Literal["story", "feed"]
     la_time: time
     scene: Scene
-    overlay_text: str | None = None  # stories only, optional, <= 40 chars
+    overlay_text: str | None = None  # stories only, optional, <= 32 chars
     overlay_position: Literal["top", "center", "bottom"] = "bottom"
     caption: str | None = None  # post_1 only, <= 300, ends with #virtualcreator
 
