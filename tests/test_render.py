@@ -51,3 +51,9 @@ def test_render_nsfw_is_a_dedicated_refusal(tmp_path):
     with pytest.raises(fal_gateway.NsfwRefused) as caught:
         render(gw, load_character(), _lora(), SCENE, tmp_path / "x.png")
     assert isinstance(caught.value, GatewayError) and str(caught.value) == "nsfw"
+
+
+def test_render_lora_scale_can_be_lowered(tmp_path):
+    gw = FakeGateway(results=[{"images": [{"url": "u"}], "has_nsfw_concepts": [False]}])
+    render(gw, load_character(), _lora(), SCENE, tmp_path / "x.png", lora_scale=0.75)
+    assert gw.calls[0][1]["loras"] == [{"path": "https://l", "scale": 0.75}]

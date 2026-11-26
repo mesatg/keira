@@ -5,13 +5,14 @@ from keira.fal_gateway import GatewayError, NsfwRefused
 from keira.lora import LoraInfo
 
 
-def render(gateway, character: Character, lora: LoraInfo, scene: Scene, out_path: Path, *, image_size: str = "portrait_4_3"
-) -> Path:
+def render(gateway, character: Character, lora: LoraInfo, scene: Scene, out_path: Path, *, image_size: str = "portrait_4_3",
+           lora_scale: float = 1.0) -> Path:
+    """lora_scale below 1 lets the prompt shape more of the picture (other people, build) while keeping her face."""
     result = gateway.run(
         "lora_render",
         {
             "prompt": build_prompt(character, scene, use_trigger=True),
-            "loras": [{"path": lora.url, "scale": 1.0}],
+            "loras": [{"path": lora.url, "scale": lora_scale}],
             "image_size": image_size,
             "num_images": 1,
             "output_format": "png",
