@@ -13,7 +13,7 @@ from keira.dataset.check import check_candidates
 from keira.dataset.contact_sheet import build_contact_sheet
 from keira.dataset.generate import PROMPT_PREFIX, V3_PREFIX, generate_candidates
 from keira.dataset.scenes import all_scenes
-from keira.dataset.v3_scenes import v3_scenes
+from keira.dataset.v3_scenes import all_v3_scenes
 from keira.dataset.select import apply_selection, parse_selection
 from keira.fal_gateway import FalGateway, GatewayError
 from keira.lora import load_lora, train_lora
@@ -140,7 +140,7 @@ def _candidates_dir(settings: Settings, v3: bool) -> Path:
 
 def _dataset_generate(args, settings: Settings, state: dict) -> None:
     character = load_character()
-    scenes = (v3_scenes() if args.v3 else all_scenes())[: args.count]
+    scenes = (all_v3_scenes() if args.v3 else all_scenes())[: args.count]
     gateway = state["gateway"] = _make_gateway(settings)
     reference_url = gateway.upload(REFERENCE_IMAGE)
     candidates = _candidates_dir(settings, args.v3)

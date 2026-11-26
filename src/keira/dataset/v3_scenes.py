@@ -127,3 +127,82 @@ def v3_scenes() -> list[Scene]:
             )
         )
     return scenes
+
+
+# Candidates 73-96, added after the user saw too few gym and leggings photos in the first 72.
+GYM_COUNT = 24
+
+GYM_OUTFITS = [
+    "a black sports bra and high-waisted black leggings",
+    "a fitted white crop tank top and grey leggings",
+    "a matching sage green sports bra and biker shorts set",
+    "a cropped zip-up training jacket, a sports bra and black leggings",
+    "a burgundy seamless sports bra and matching leggings",
+    "an oversized grey crop sweatshirt over black leggings",
+    "a white tennis skirt with a fitted sports crop top",
+    "a navy one-shoulder sports top and navy leggings",
+]
+
+GYM_SETTINGS = [
+    ("a modern gym with weight racks and a large wall mirror", "bright indoor light"),
+    ("a pilates studio with reformer machines and big windows", "soft daylight"),
+    ("an outdoor running path along the beach", "early morning sun"),
+    ("a hiking trail above Los Angeles", "bright morning sun"),
+    ("a yoga mat in her bright Koreatown studio apartment", "soft window light"),
+    ("a gym locker room with a large mirror", "bright indoor light"),
+    ("an outdoor tennis court", "late afternoon sun"),
+    ("a rooftop with a city view at sunrise", "warm sunrise light"),
+]
+
+GYM_EXPRESSIONS = [
+    "confident post-workout glow, steady gaze into the lens",
+    "focused and determined, no smile, intense eyes",
+    "playful grin, slightly out of breath",
+    "smirk while catching her breath",
+    "proud satisfied smile, chin up",
+    "sultry look straight into the camera, lips relaxed",
+    "laughing, eyes squinting",
+    "calm and centered, soft closed-lip smile",
+]
+
+GYM_GESTURES = [
+    "one hand on her hip, the other holding a water bottle",
+    "tying her hair up into a high ponytail with both hands",
+    "stretching one arm across her chest",
+    "wiping her forehead with a small towel",
+    "leaning on a weight rack with one arm",
+    "sitting on a bench with her forearms on her knees",
+    "standing tall with her hands on her hips",
+    "walking toward the camera mid-stride",
+    "adjusting the waistband of her leggings",
+]
+
+GYM_FRAMINGS = [
+    "mirror selfie, full body",
+    "full body, shot from a low angle so she looks tall",
+    "selfie at arm's length, waist-up",
+    "knee-up portrait",
+    "three-quarter view, waist-up",
+]
+
+
+def gym_scenes() -> list[Scene]:
+    scenes = []
+    for i in range(GYM_COUNT):
+        setting, light = GYM_SETTINGS[(i * 3) % len(GYM_SETTINGS)]
+        scenes.append(
+            Scene(
+                framing=GYM_FRAMINGS[i % len(GYM_FRAMINGS)],
+                expression=f"{GYM_EXPRESSIONS[(i * 5) % len(GYM_EXPRESSIONS)]}, {GYM_GESTURES[(i * 2) % len(GYM_GESTURES)]}",
+                outfit=GYM_OUTFITS[(i * 7) % len(GYM_OUTFITS)],
+                setting=setting,
+                lighting=light,
+                earrings=EARRINGS[(i * 2) % len(EARRINGS)],
+            )
+        )
+    return scenes
+
+
+def all_v3_scenes() -> list[Scene]:
+    """Candidates 1-72: v3_scenes(), 73-96: gym_scenes()."""
+    return v3_scenes() + gym_scenes()

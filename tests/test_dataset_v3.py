@@ -58,3 +58,11 @@ def test_v3_captions_only_describe_what_changes(tmp_path):
     assert caption.startswith("photo of k3ira woman, ") and scene.expression in caption and scene.outfit in caption
     for trait in load_character().fixed_traits:
         assert trait not in caption
+
+
+def test_gym_scenes_follow_the_first_72_and_cover_leggings_and_gym():
+    from keira.dataset.v3_scenes import GYM_COUNT, GYM_OUTFITS, all_v3_scenes, gym_scenes
+
+    scenes = gym_scenes()
+    assert len(all_v3_scenes()) == V3_COUNT + GYM_COUNT and all_v3_scenes()[V3_COUNT:] == scenes
+    assert {s.outfit for s in scenes} == set(GYM_OUTFITS) and sum("leggings" in s.outfit for s in scenes) >= 12
