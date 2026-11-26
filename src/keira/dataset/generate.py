@@ -5,6 +5,11 @@ from pathlib import Path
 from keira.character import Character, Scene, build_prompt
 from keira.fal_gateway import GatewayError
 
+V3_PREFIX = (
+    "Same woman as in the image: keep her face and hair exactly the same. Her skin is clear with no moles and no "
+    "beauty marks. Give her a new pose, expression, outfit and background as described; do not copy any text, signs "
+    "or lettering from the original image. "
+)
 PROMPT_PREFIX = (
     "Same woman as in the image, keep her face, skin, beauty mark and hair exactly the same. "
     "Completely replace the background and clothing; do not copy any text, signs or lettering "
@@ -26,7 +31,8 @@ def _write_manifest(path: Path, manifest: dict) -> None:
 
 
 def generate_candidates(
-    gateway, character: Character, out_dir: Path, scenes: list[Scene], reference_url: str
+    gateway, character: Character, out_dir: Path, scenes: list[Scene], reference_url: str,
+    *, prefix: str = PROMPT_PREFIX,
 ) -> GenerationReport:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out_dir / "manifest.json"
@@ -41,7 +47,7 @@ def generate_candidates(
         if final.exists():
             report.skipped.append(final)
             continue
-        prompt = PROMPT_PREFIX + build_prompt(character, scene, use_trigger=False)
+        prompt = prefix + build_prompt(character, scene, use_trigger=False)
         try:
             result = gateway.run(
                 "reference_edit",

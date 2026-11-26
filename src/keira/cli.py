@@ -2,15 +2,18 @@ import argparse
 import json
 import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from keira.budget import BudgetGuard
 from keira.character import Scene, load_character
 from keira.claude_gateway import ClaudeError, ClaudeGateway
 from keira.config import LORA_FILE, REFERENCE_IMAGE, Settings
 from keira.daily import PLAN_WEEK_ESTIMATE, ensure_can_plan, run_day
+from keira.dataset.check import check_candidates
 from keira.dataset.contact_sheet import build_contact_sheet
-from keira.dataset.generate import generate_candidates
+from keira.dataset.generate import PROMPT_PREFIX, V3_PREFIX, generate_candidates
 from keira.dataset.scenes import all_scenes
+from keira.dataset.v3_scenes import v3_scenes
 from keira.dataset.select import apply_selection, parse_selection
 from keira.fal_gateway import FalGateway, GatewayError
 from keira.lora import load_lora, train_lora
@@ -45,8 +48,11 @@ def _build_parser() -> argparse.ArgumentParser:
     dsub = dataset.add_subparsers(dest="action", required=True)
     gen = dsub.add_parser("generate", help="generate candidate images (paid)")
     gen.add_argument("--count", type=int, default=36, help="1-36 first batch, up to 48 adds the text-free extra batch")
+    gen.add_argument("--v3", action="store_true", help="the v3 set (expressions, poses, bold outfits) in data/candidates_v3")
+    dsub.add_parser("check", help="QA the v3 candidates and mark them on the contact sheet (paid, Claude)")
     sel = dsub.add_parser("select", help="pick training images, e.g. '1,4,7-9'")
     sel.add_argument("selection")
+    sel.add_argument("--v3", action="store_true", help="pick from data/candidates_v3 with v3 captions")
 
     lora = sub.add_parser("lora", help="LoRA tools")
     lsub = lora.add_subparsers(dest="action", required=True)
@@ -128,21 +134,35 @@ def _budget(args, settings: Settings, state: dict) -> None:
         print(warning)
 
 
+def _candidates_dir(settings: Settings, v3: bool) -> Path:
+    return settings.data_dir / ("candidates_v3" if v3 else "candidates")
+
+
 def _dataset_generate(args, settings: Settings, state: dict) -> None:
     character = load_character()
-    scenes = all_scenes()[: args.count]
+    scenes = (v3_scenes() if args.v3 else all_scenes())[: args.count]
     gateway = state["gateway"] = _make_gateway(settings)
     reference_url = gateway.upload(REFERENCE_IMAGE)
-    candidates = settings.data_dir / "candidates"
-    report = generate_candidates(gateway, character, candidates, scenes, reference_url)
+    candidates = _candidates_dir(settings, args.v3)
+    report = generate_candidates(
+        gateway, character, candidates, scenes, reference_url, prefix=V3_PREFIX if args.v3 else PROMPT_PREFIX
+    )
     print(f"saved {len(report.saved)}, skipped {len(report.skipped)}, failed {len(report.failed)}")
     for number, reason in report.failed:
         print(f"  failed #{number}: {reason}")
     print(f"contact sheet: {build_contact_sheet(candidates)}")
 
 
+def _dataset_check(args, settings: Settings, state: dict) -> None:
+    candidates = _candidates_dir(settings, True)
+    failed = check_candidates(_make_claude(settings), REFERENCE_IMAGE, candidates)
+    for name, issues in failed.items():
+        print(f"  {name}: {'; '.join(issues)}")
+    print(f"failed {len(failed)}; contact sheet: {build_contact_sheet(candidates)}")
+
+
 def _dataset_select(args, settings: Settings, state: dict) -> None:
-    candidates = settings.data_dir / "candidates"
+    candidates = _candidates_dir(settings, args.v3)
     available: set[int] = set()
     manifest = candidates / "manifest.json"
     if manifest.exists():
@@ -154,7 +174,7 @@ def _dataset_select(args, settings: Settings, state: dict) -> None:
         }
     numbers = parse_selection(args.selection, available)
     train_dir = settings.data_dir / "training"
-    written = apply_selection(candidates, numbers, train_dir, load_character())
+    written = apply_selection(candidates, numbers, train_dir, load_character(), v3=args.v3)
     print(f"selected {len(written)} training images in {train_dir}")
 
 
@@ -189,6 +209,7 @@ def _render(args, settings: Settings, state: dict) -> None:
 HANDLERS = {
     ("dataset", "generate"): _dataset_generate,
     ("dataset", "select"): _dataset_select,
+    ("dataset", "check"): _dataset_check,
     ("lora", "train"): _lora_train,
     ("render", None): _render,
     ("week", "plan"): _week_plan,

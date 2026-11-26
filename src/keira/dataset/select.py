@@ -36,8 +36,21 @@ def parse_selection(text: str, available: set[int]) -> list[int]:
     return sorted(chosen)
 
 
+def v3_caption(character: Character, scene: Scene) -> str:
+    """Only what changes from photo to photo; her face and hair are left to the trigger word to learn."""
+    return ", ".join([
+        f"photo of {character.trigger_word} woman",
+        scene.framing,
+        f"facial expression and pose: {scene.expression}",
+        scene.outfit,
+        scene.earrings,
+        scene.setting,
+        scene.lighting,
+    ])
+
+
 def apply_selection(
-    candidates_dir: Path, numbers: list[int], train_dir: Path, character: Character
+    candidates_dir: Path, numbers: list[int], train_dir: Path, character: Character, *, v3: bool = False
 ) -> list[Path]:
     manifest = json.loads((candidates_dir / "manifest.json").read_text(encoding="utf-8"))
     missing = [
@@ -58,8 +71,7 @@ def apply_selection(
         scene = Scene(**manifest[name]["scene"])
         dest = train_dir / f"keira_{n:02d}.png"
         shutil.copyfile(candidates_dir / name, dest)
-        (train_dir / f"keira_{n:02d}.txt").write_text(
-            build_prompt(character, scene, use_trigger=True), encoding="utf-8"
-        )
+        caption = v3_caption(character, scene) if v3 else build_prompt(character, scene, use_trigger=True)
+        (train_dir / f"keira_{n:02d}.txt").write_text(caption, encoding="utf-8")
         written.append(dest)
     return written

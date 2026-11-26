@@ -12,7 +12,7 @@ from keira.config import LORA_FILE
 from keira.fal_gateway import GatewayError
 
 MIN_IMAGES = 15
-MAX_IMAGES = 30
+MAX_IMAGES = 60
 
 
 class LoraInfo(BaseModel):

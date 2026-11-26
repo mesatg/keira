@@ -22,11 +22,11 @@ OK = {"diffusers_lora_file": {"url": "https://fal/lora.safetensors"}}
 
 def test_train_refuses_wrong_count(tmp_path):
     make_pairs(tmp_path / "a", 14)
-    make_pairs(tmp_path / "b", 31)
+    make_pairs(tmp_path / "b", 61)
     gw = FakeGateway()
     with pytest.raises(ValueError, match="15"):
         train_lora(gw, tmp_path / "a", "k3ira", tmp_path / "l.json")
-    with pytest.raises(ValueError, match="30"):
+    with pytest.raises(ValueError, match="60"):
         train_lora(gw, tmp_path / "b", "k3ira", tmp_path / "l.json")
     assert gw.calls == []
 

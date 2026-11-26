@@ -1,3 +1,4 @@
+import html
 import json
 from pathlib import Path
 
@@ -13,6 +14,8 @@ body {{ font-family: sans-serif; margin: 16px; background: #111; color: #eee; }}
 figure {{ margin: 0; text-align: center; }}
 img {{ width: 100%; height: auto; border-radius: 6px; }}
 .num {{ font-size: 2.5rem; font-weight: bold; }}
+.ok {{ color: #6c6; }}
+.bad {{ color: #e77; font-size: 0.85rem; }}
 </style>
 </head>
 <body>
@@ -33,9 +36,17 @@ def build_contact_sheet(candidates_dir: Path) -> Path:
             continue
         if (candidates_dir / name).exists():
             numbers.append(int(stem[len("candidate_"):]))
+    def badge(n: int) -> str:
+        qa = manifest[f"candidate_{n:02d}.png"].get("qa")
+        if qa is None:
+            return ""
+        if qa["passed"]:
+            return '<div class="ok">QA ok</div>'
+        return f'<div class="bad">QA: {html.escape("; ".join(qa["issues"]))}</div>'
+
     cells = "\n".join(
         f'<figure><img src="candidate_{n:02d}.png" alt="candidate {n}">'
-        f'<div class="num">{n}</div></figure>'
+        f'<div class="num">{n}</div>{badge(n)}</figure>'
         for n in sorted(numbers)
     )
     out = candidates_dir / "contact_sheet.html"
