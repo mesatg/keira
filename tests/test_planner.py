@@ -281,3 +281,11 @@ def test_character_style_is_weather_driven_not_sweaters():
     assert "dressed for the actual LA weather" in c.persona["style"]
     assert not c.persona["style"].startswith("Cozy")
     assert "not posed" not in c.style_suffix
+
+
+def test_public_places_have_people_in_the_background():
+    from keira.reels.catalog import Catalog
+    from keira.reels.planner import _system
+
+    for prompt in (build_system_prompt(load_character()), _system("persona", Catalog())):
+        assert "Public places look lived in" in prompt and "other people in the background" in prompt

@@ -82,6 +82,7 @@ KEYFRAMES
 - Her hands never just hang at her sides: give each visible scene one natural gesture that fits the moment and write it in expression with the face. Keep hands easy to render: one simple object or a relaxed hand.
 - Who is filming must make sense. Alone, she films herself: the framing starts with "selfie" or "mirror selfie", or says her phone is propped up facing her. A friend films only when the scene says a friend is with her.
 - Keep each keyframe simple: one setting, one outfit, at most one key object, no partially hidden face. Leave capture as "clean" unless the moment itself makes a sharp frame unlikely.
+- Public places look lived in: on a street, beach, pier, cafe, shop, market, park or any other public spot, put a few other people in the background (passers-by, other customers), small and out of focus, never the subject. At home or in private spaces only the people the scene names.
 - Her face does not have to appear. When the trend is done with a pet or with no face (many creators film a cat), use keira_visible false: a first-person shot through her phone, where the star can be any cat or dog, for example a friend's pet she is visiting or a neighbour's cat, never one presented as her own. Her hands may be in frame.
 
 CONTENT RULES

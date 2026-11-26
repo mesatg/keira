@@ -60,6 +60,7 @@ SCENES
 - A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings, makeup, capture.
 - She is dressed for the situation and the content stays tasteful and non-explicit. Necklines, fitted clothes, sheer or lace tops, gym wear and sports bras are fine when the outfit calls for it; never nudity or underwear worn on its own.
 - Background text is fine if it is ordinary and meaningful (a street sign, a generic shop sign), but never a brand, logo or company name, and nothing written on her clothes. Overlay text is added later and is never part of the scene itself.
+- Public places look lived in: on a street, beach, pier, cafe, shop, market, park or any other public spot, put a few other people in the background (passers-by, other customers), small and out of focus, never the subject. At home or in private spaces only the people the scene names.
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.
 - Never name a specific restaurant, shop, cafe or brand in overlay text, captions, manual tasks or the life log entry as somewhere she went or something she uses. Neighborhoods and public landmarks only.
 - Keep her recurring places consistent (her Koreatown studio apartment, the vintage shop, her favorite cafe), and vary outfits, locations and light from day to day.
