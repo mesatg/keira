@@ -204,5 +204,33 @@ def gym_scenes() -> list[Scene]:
 
 
 def all_v3_scenes() -> list[Scene]:
-    """Candidates 1-72: v3_scenes(), 73-96: gym_scenes()."""
-    return v3_scenes() + gym_scenes()
+    """Candidates 1-72: v3_scenes(), 73-96: gym_scenes(), 97-104: fitted_scenes()."""
+    return v3_scenes() + gym_scenes() + fitted_scenes()
+
+
+# Candidates 97-104: the first gym leggings looked two sizes too big and unreal; these fit like real leggings.
+FITTED_COUNT = 8
+
+FITTED_OUTFITS = [
+    "a black sports bra and skin-tight high-waisted black leggings that fit her body snugly like real activewear",
+    "a fitted white crop tank top and snug second-skin grey leggings",
+    "a burgundy sports bra and matching skin-tight seamless leggings",
+    "a navy sports top and snug-fitting navy leggings hugging her legs",
+]
+
+
+def fitted_scenes() -> list[Scene]:
+    scenes = []
+    for i in range(FITTED_COUNT):
+        setting, light = GYM_SETTINGS[(i * 3 + 1) % len(GYM_SETTINGS)]
+        scenes.append(
+            Scene(
+                framing=GYM_FRAMINGS[(i * 2) % len(GYM_FRAMINGS)],
+                expression=f"{GYM_EXPRESSIONS[(i * 3) % len(GYM_EXPRESSIONS)]}, {GYM_GESTURES[(i * 4) % len(GYM_GESTURES)]}",
+                outfit=FITTED_OUTFITS[i % len(FITTED_OUTFITS)],
+                setting=setting,
+                lighting=light,
+                earrings=EARRINGS[i % len(EARRINGS)],
+            )
+        )
+    return scenes

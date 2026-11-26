@@ -64,5 +64,13 @@ def test_gym_scenes_follow_the_first_72_and_cover_leggings_and_gym():
     from keira.dataset.v3_scenes import GYM_COUNT, GYM_OUTFITS, all_v3_scenes, gym_scenes
 
     scenes = gym_scenes()
-    assert len(all_v3_scenes()) == V3_COUNT + GYM_COUNT and all_v3_scenes()[V3_COUNT:] == scenes
+    assert all_v3_scenes()[V3_COUNT:V3_COUNT + GYM_COUNT] == scenes
     assert {s.outfit for s in scenes} == set(GYM_OUTFITS) and sum("leggings" in s.outfit for s in scenes) >= 12
+
+
+def test_fitted_scenes_follow_the_gym_batch():
+    from keira.dataset.v3_scenes import FITTED_COUNT, GYM_COUNT, all_v3_scenes, fitted_scenes
+
+    assert len(all_v3_scenes()) == V3_COUNT + GYM_COUNT + FITTED_COUNT
+    assert all_v3_scenes()[-FITTED_COUNT:] == fitted_scenes()
+    assert all("leggings" in s.outfit and ("snug" in s.outfit or "skin-tight" in s.outfit) for s in fitted_scenes())
