@@ -124,8 +124,8 @@ def test_pinned_post_publishes_and_sukru_says_so(tmp_path):
     pinned_day(tmp_path, stories=(time(8),))
     ig, wa = FakeInstagram(), FakeWhatsApp()
     assert _tick(_at(12, 0), tmp_path, ig, wa) == ["story_1", "post_1"]
-    assert texts(wa) == [publisher.POST_SHARED]
-    assert publisher.POST_SHARED == "📸 Post paylaşıldı, hikayeyi paylaşabilirsiniz efendim."
+    assert wa.sent == [("send_template", ("keira_update", "tr", ["yeni bir post", "Hikâyede paylaşabilirsiniz efendim."]))]
+    assert publisher.POST_SHARED == "📸 Post paylaşıldı, hikayeyi paylaşabilirsiniz efendim."  # the text fallback
 
 
 def test_unapproved_post_is_never_reported_as_held(tmp_path):

@@ -229,11 +229,15 @@ def _posted_day(tmp_path):
 
 def test_sukru_says_the_post_is_up_once(tmp_path):
     ig, wa = _posted_day(tmp_path)
-    assert not any(SHARED in a[0] for a in alerts(wa))
+    def shared(wa):
+        return sum(m == "send_template" and args[0] == "keira_update" and args[2][0] == "yeni bir post"
+                   for m, args in wa.sent)
+
+    assert shared(wa) == 0
     assert tick(at(12, 3), tmp_path, ig, wa, publish_posts=True) == ["post_1"]
-    assert sum(SHARED in a[0] for a in alerts(wa)) == 1
+    assert shared(wa) == 1
     tick(at(12, 10), tmp_path, ig, wa, publish_posts=True)
-    assert sum(SHARED in a[0] for a in alerts(wa)) == 1
+    assert shared(wa) == 1
 
 
 def test_sukru_nudges_once_when_no_story_after_30_minutes(tmp_path):

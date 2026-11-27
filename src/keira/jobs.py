@@ -12,6 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from keira import approval, store
+from keira import notify
 from keira.config import TR_MORNING, TR_PRODUCE, TR_REMINDER, Settings
 from keira.publisher import ensure_media_tokens, publish_due
 from keira.schedule import LA, TR
@@ -460,6 +461,87 @@ def run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> boo
     return with_lock(name, lambda: _run_job(name, settings, deps, now_utc))
 
 
+MEDIA_METRICS = ("views", "reach", "likes", "comments", "saved", "shares")
+MONTHS_TR_SHORT = ("Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara")
+
+
+def _num(n: int) -> str:
+    """Turkish short counts: 840, 10,3B (bin), 1,2Mn."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}Mn".replace(".", ",")
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}B".replace(".", ",")
+    return str(n)
+
+
+def _day_tr(d: date) -> str:
+    return f"{d.day} {MONTHS_TR_SHORT[d.month - 1]}"
+
+
+def _stats(ig, m: dict) -> dict[str, int]:
+    try:
+        return ig.media_insights(m["id"], MEDIA_METRICS)
+    except Exception:  # noqa: BLE001 - insights can lag or be missing: fall back to the counts on the media
+        return {"likes": int(m.get("like_count") or 0), "comments": int(m.get("comments_count") or 0)}
+
+
+def weekly_report(settings: Settings, ig, wa, now_utc: datetime) -> None:
+    """Monday report: the last 7 days of feed posts and reels with their views, likes, saves and shares."""
+    end = now_utc.astimezone(TR).date() - timedelta(days=1)
+    start = end - timedelta(days=6)
+    period = f"{_day_tr(start)} – {_day_tr(end)}"
+    try:
+        items = ig.recent_media(now_utc - timedelta(days=7))
+    except Exception as e:  # noqa: BLE001
+        log.exception("weekly report: media list failed")
+        notify.send(wa, notify.WEEKLY_TEMPLATE, [period, f"istatistikler alınamadı ({type(e).__name__}) efendim"],
+                    f"📊 Haftalık özet ({period}): istatistikler alınamadı efendim.")
+        return
+    if not items:
+        summary = "bu hafta paylaşım yok efendim"
+    else:
+        stats = [(m, _stats(ig, m)) for m in items]
+        reels = sum(1 for m, _ in stats if m.get("media_product_type") == "REELS")
+        total = {k: sum(v.get(k, 0) for _, v in stats) for k in ("views", "likes", "comments", "saved", "shares")}
+        best, best_stats = max(stats, key=lambda x: (x[1].get("views", 0), x[1].get("likes", 0)))
+        kind = "reels" if best.get("media_product_type") == "REELS" else "post"
+        parts = [f"{len(items) - reels} post, {reels} reels"]
+        if total["views"]:
+            parts.append(f"toplam {_num(total['views'])} görüntülenme")
+        parts.append(f"{_num(total['likes'])} beğeni, {_num(total['comments'])} yorum, "
+                     f"{_num(total['saved'])} kaydetme, {_num(total['shares'])} paylaşım")
+        top = f"en iyisi: {kind}"
+        if best_stats.get("views"):
+            top += f" {_num(best_stats['views'])} görüntülenme"
+        parts.append(f"{top} {best.get('permalink', '')}".strip())
+        summary = " · ".join(parts)
+    notify.send(wa, notify.WEEKLY_TEMPLATE, [period, summary], f"📊 Haftalık özet ({period}): {summary}")
+
+
+def media_watch(settings: Settings, ig, wa, now_utc: datetime) -> None:
+    """Tell the user when a new reel shows up on the account (videos are posted by hand); posts are announced by
+    the publisher. The first run only remembers what is already there."""
+    path = Path(settings.data_dir) / "media_seen.json"
+    first = not path.exists()
+    seen: set[str] = set() if first else set(json.loads(path.read_text(encoding="utf-8")))
+    try:
+        items = ig.recent_media(now_utc - timedelta(days=7))
+    except Exception:  # noqa: BLE001
+        log.exception("media watch: media list failed")
+        return
+    for m in items:
+        if m["id"] in seen:
+            continue
+        seen.add(m["id"])
+        if not first and m.get("media_product_type") == "REELS":
+            link = m.get("permalink", "")
+            notify.send(wa, notify.UPDATE_TEMPLATE,
+                        ["yeni bir video (reels)", f"İlk istatistikler pazartesi raporunda olacak efendim. {link}"],
+                        f"📢 Yeni video paylaşıldı efendim: {link}")
+    store._atomic_write(path, json.dumps(sorted(seen)))
+
+
+SCHEDULED_EXTRA = ("weekly_report", "media_watch")
 STORY_JOBS = ("morning", "reminder", "story_insights")
 
 
@@ -486,6 +568,10 @@ def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> No
         collect_story_insights(settings, deps.ig, now_utc)
     elif name == "trend_scan":
         trend_scan(deps.scan, now_utc)
+    elif name == "weekly_report":
+        weekly_report(settings, deps.ig, deps.wa, now_utc)
+    elif name == "media_watch":
+        media_watch(settings, deps.ig, deps.wa, now_utc)
     else:
         raise KeyError(name)
 
@@ -508,6 +594,8 @@ def schedule_all(scheduler: BaseScheduler, settings: Settings, deps: Deps) -> No
         "refresh_ig_token": CronTrigger(day_of_week="mon", hour=3, minute=0, timezone=TR),
         "story_insights": CronTrigger(minute=30, timezone=TR),
         "trend_scan": CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=TR),
+        "weekly_report": CronTrigger(day_of_week="mon", hour=10, minute=0, timezone=TR),
+        "media_watch": CronTrigger(minute="*/30", timezone=TR),
         # the same job again: scan_week is idempotent, so this is a no-op after a good 04:00 scan
         "trend_scan_retry": CronTrigger(day_of_week="sun", hour=7, minute=0, timezone=TR),
     }

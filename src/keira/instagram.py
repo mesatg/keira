@@ -130,6 +130,24 @@ class InstagramGateway:
         except (KeyError, TypeError, ValueError, AttributeError):
             raise InstagramError("Unexpected stories response") from None
 
+    def recent_media(self, since: datetime) -> list[dict]:
+        """Feed posts and reels (not stories) published since `since`, newest first, with like/comment counts."""
+        body = self._request(
+            "GET",
+            self._versioned(f"{self._user_id}/media"),
+            params={"fields": "id,media_type,media_product_type,timestamp,permalink,like_count,comments_count",
+                    "limit": 50},
+        )
+        out = []
+        try:
+            for m in body.get("data", []):
+                ts = datetime.strptime(m["timestamp"], "%Y-%m-%dT%H:%M:%S%z")
+                if ts >= since:
+                    out.append({**m, "timestamp": ts})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise InstagramError("Unexpected media response") from None
+        return out
+
     def media_insights(self, media_id: str, metrics: tuple[str, ...]) -> dict[str, int]:
         body = self._request(
             "GET", self._versioned(f"{media_id}/insights"), params={"metric": ",".join(metrics)}

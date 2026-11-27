@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable, TypeVar
 
-from keira import store
+from keira import notify, store
 from keira.compose import ensure_jpeg
 from keira.config import IG_QUOTA_STOP_RATIO
 from keira.instagram import InstagramError
@@ -303,7 +303,7 @@ def _publish_posts(
             if not _publish_carousel(data_dir, ig, d, post_ids, ids, urls, caption, sleep):
                 return [], False
             store.update_item(data_dir, d, posts[0].id, share_asked_at=now_la.isoformat())
-            _alert(wa, POST_SHARED)
+            notify.send(wa, notify.UPDATE_TEMPLATE, ["yeni bir post", "Hikâyede paylaşabilirsiniz efendim."], POST_SHARED)
         except Exception as e:  # noqa: BLE001
             if any(_fresh(data_dir, d, i).get("publish_state") == "publishing" for i in ids):
                 _fail(data_dir, wa, d, ids, "post", UNCERTAIN)

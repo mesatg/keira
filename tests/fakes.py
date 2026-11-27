@@ -98,6 +98,7 @@ class FakeInstagram:
         self.status_sequence = list(status_sequence or ["FINISHED"])
         self.usage = usage
         self.stories: list[tuple[str, datetime]] = []  # (id, timestamp) of live stories
+        self.media: list[dict] = []  # feed posts and reels for recent_media
         self.calls: list[tuple[str, tuple, dict]] = []
         self._n = 0
 
@@ -148,6 +149,10 @@ class FakeInstagram:
     def media_insights(self, media_id: str, metrics: tuple[str, ...]) -> dict[str, int]:
         self._record("media_insights", media_id, metrics)
         return {m: len(m) for m in metrics}
+
+    def recent_media(self, since: datetime) -> list[dict]:
+        self._record("recent_media", since)
+        return [m for m in self.media if m["timestamp"] >= since]
 
 
 class FakeWhatsApp:

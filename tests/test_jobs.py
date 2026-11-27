@@ -242,7 +242,7 @@ def test_schedule_all_registers_every_job():
     registered = {j.id: j for j in scheduler.get_jobs()}
     assert set(registered) == {
         "produce", "morning", "reminder", "publish", "refresh_ig_token", "story_insights", "trend_scan",
-        "trend_scan_retry",
+        "trend_scan_retry", "weekly_report", "media_watch",
     }
     for j in registered.values():
         assert j.coalesce is True and j.max_instances == 1
