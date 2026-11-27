@@ -8,6 +8,8 @@ from keira.character import Scene
 from keira.schedule import FEED_TIME, STORY_SLOTS, slot_of
 
 MAX_OVERLAY = 32
+STORIES_PER_DAY = 3  # the user reviews at most 3 a day
+_TWO_SENTENCES = re.compile(r"[.!?]+\s+\S")
 MAX_CAPTION = 300
 REQUIRED_SLOTS = ("morning", "evening")
 CAPTION_TAG = "#virtualcreator"
@@ -106,8 +108,8 @@ def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
     if dupes:
         errors.append(f"duplicate item ids: {', '.join(dupes)}")
 
-    if not 3 <= len(stories) <= 6:
-        errors.append(f"need 3-6 stories, got {len(stories)}")
+    if len(stories) != STORIES_PER_DAY:
+        errors.append(f"need exactly {STORIES_PER_DAY} stories, got {len(stories)}")
 
     covered: set[str] = set()
     for s in stories:
@@ -123,6 +125,8 @@ def validate_day_plan(plan: DayPlan, *, post_day: bool) -> list[str]:
             errors.append(
                 f"{s.id} overlay_text is {len(s.overlay_text)} chars, max {MAX_OVERLAY}"
             )
+        if s.overlay_text and _TWO_SENTENCES.search(s.overlay_text.strip()):
+            errors.append(f"{s.id} overlay_text must be one short phrase or one sentence, not two")
         if s.overlay_text and s.scene.keira_visible and s.overlay_position != "bottom":
             errors.append(f"{s.id} shows Keira, so overlay_position must be bottom (not over her face)")
         if s.caption is not None:

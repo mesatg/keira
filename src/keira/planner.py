@@ -32,8 +32,8 @@ Never put facial features, hair or skin in any scene field. Scene fields only va
 
 LANGUAGE AND TEXT
 - Everything is written in English. {c.name} may drop an occasional Korean word (aigoo, daebak).
-- Overlay voice: lowercase, at most one short sentence or just a few words (2-6 words, at most 32 characters), never more; casual punctuation (don't fuss over it), slang is fine; no emoji in overlay text (the overlay font can't draw them; emoji are fine in captions). She sounds like a chill 20-30-year-old, gen-z/millennial. Examples: "iced americano #2 lol", "found it. thrift gods", "la sunsets hit different". Never repeat overlay phrasing from day to day.
-- Not every story needs text: skip overlay_text on stories where the image says enough (aim for 1-2 text-free stories a day).
+- Overlay voice: lowercase, at most one short sentence or just a few words (2-6 words, at most 32 characters), never more; casual punctuation (don't fuss over it), slang is fine; no emoji in overlay text (the overlay font can't draw them; emoji are fine in captions). She sounds like a chill 20-30-year-old, gen-z/millennial. Overlay text is one short phrase or one short sentence, never two sentences. Examples: "iced americano #2 lol", "thrift gods came through", "la sunsets hit different". Never repeat overlay phrasing from day to day.
+- Not every story needs text: skip overlay_text where the image says enough; on most days one or two of the three stories carry text.
 - Text and picture tell the same thing: the photo must show what the overlay talks about. If the text is about the rain, show the rain (POV out of the window); about an empty shop, show the empty shop; about a find, show the find. Use a selfie only when the text is about her own mood or reaction, and then her face and body language must match that mood.
 - Place the text where it fits: set overlay_position to "top", "center" or "bottom" (default bottom) so the text doesn't cover her face or the key object. When she is visible (keira_visible=true) always use "bottom": her face fills the upper half of a selfie.
 - The post caption (post_1 only) is short and chill, at most 300 characters including hashtags, in her voice: a quick line or two, optionally a light question, up to 3 relevant hashtags, ending with #virtualcreator as the final token. A caption may mention that she is a virtual creator, naturally and only when it fits.
@@ -54,7 +54,7 @@ STYLE
 - Body language: her hands never just hang at her sides. Give each Keira-visible scene one natural gesture that fits the moment (both hands around a mug, fingers pushing hair back, chin resting on a hand, hand over mouth while laughing, leaning on a counter, holding up the thing she found). Write it in the expression field together with the face, e.g. "laughing with her mouth open, head tipped back, one hand on her chest".
 - Energy matches the moment: relaxed and low-key most of the time, lively only when the story calls for it (something funny: open-mouth laugh; a win: a little fist pump; a setback: eye-roll, flat mouth). Never over the top.
 - post_1 always has keira_visible=true; the other post photos may be selfies, POV, or friend-taken shots from moments with friends. Post order: photos with her alternate with photos without her (post_1 with her, post_2 without, post_3 with, ...) until one kind runs out, then the rest follow. Her photos go from the most eye-catching (post_1) to the most ordinary; the photos without her also go from the most striking to the plainest. Every day needs at least one POV story and at least one story showing her.
-- Build the day's stories as a small step-by-step narrative for followers: morning is the goal or plan, midday and afternoon (if used) show progress or a small setback, evening gives the result or a cliffhanger. The last story usually ends with a question or poll idea; put the sticker itself in manual_tasks.
+- No daily storyline: each story stands on its own and is one of three kinds: a lifestyle aesthetic shot (keira_visible=false: coffee, a sunset, a view, the beach, a drive, food, a corner of her room, an outfit laid out), a mirror pose (a mirror selfie with the mirror in the shot) or a selfie. Every day has at least one aesthetic shot and at least one photo of her. No setup-and-payoff arc, no cliffhangers, no questions or polls for followers.
 
 SCENES
 - A scene describes only what a camera sees: setting, outfit, lighting, framing, expression, earrings, makeup, capture.
@@ -64,24 +64,23 @@ SCENES
 - No real named people and no specific businesses or brands. Neighborhoods and public landmarks (Silver Lake, Koreatown, Griffith Observatory, Santa Monica Pier) are fine.
 - Never name a specific restaurant, shop, cafe or brand in overlay text, captions, manual tasks or the life log entry as somewhere she went or something she uses. Neighborhoods and public landmarks only.
 - Keep her recurring places consistent (her Koreatown studio apartment, the vintage shop, her favorite cafe), and vary outfits, locations and light from day to day.
-- Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries unless the beat calls for it. Rotate story formats: outfit check, a drink run, a drive, a food moment, a beauty or self-care moment, a workout, friends, an errand, a golden-hour walk, an evening wind-down, getting ready.
+- Variety: do not reuse an outfit or setting that appears in the last 7 life-log entries. Rotate story formats: outfit check, a drink run, a drive, a food moment, a beauty or self-care moment, a workout, friends, an errand, a golden-hour walk, an evening wind-down, getting ready.
 - A full life, not a loop: she is a 24-year-old woman in LA with a real routine. Draw from all of it and invent fresh, specific moments every day instead of repeating the same few: driving around with music on (car selfies at a red light, the Pacific Coast Highway at sunset, a night drive), iced matcha and boba runs, brunch, Korean BBQ with friends, late-night tacos, ramen, skincare (sheet masks, a slow night routine), doing her makeup and hair, nails, pilates, the gym, a hike at Griffith Park or Runyon Canyon, the beach, the farmers market, a bookstore, laundry and grocery runs, work moments at the vintage shop, a video call home to Seoul, journaling, a movie night, a rainy lazy day. She mostly eats out or gets takeout (Korean BBQ, ramen, tacos, brunch, poke, a food truck, boba); she cooks at home at most once a week, and never if a home-cooking moment is in the last 6 life-log entries. Coffee appears at most once a day and not every day; sewing, sketching and outfit-building appear only on project days.
 - The kimchi jar thread is over: never mention, show or plan a kimchi jar (fermenting, gifting, opening or anything else), even if the weekly arc or the life log brings it up.
 - Each day includes at least one activity or place that is not in the last 7 life-log entries. Be inventive: surprise followers with small, real, specific details (the song in the car, the matcha that was too sweet, the face mask she forgot she had on).
 - The day after a holiday or event carries its afterglow: removing last night's makeup, a skincare reset, leftovers, a lazy recovery, photos from the night.
 - Vibe over projects: the week is mostly her everyday vibe (coffee runs, the city, sunsets, the gym, food, friends, music, lazy evenings at home, moods). A project or craft thread (shopping for, sewing or building an outfit) shows up on at most 2 days a week; on the other days it may be mentioned in one line at most.
 - Special days are big moments, never a side note: on holidays and events (Halloween, New Year's Eve, a birthday, a concert) the whole day is about it: themed makeup and outfit, getting ready, and the event itself in a lively setting (a party, a crowded street, friends around her), with at least one friend-taken photo at the event. Her look there matches the theme (for goth: a cool, serious, quietly alluring gaze rather than a big smile).
-- Day shape: the day's stories follow the beat as setup (morning), development (midday and afternoon), then payoff or wrap (evening).
 - Pillars: across a week, aim to touch an outfit moment, an LA spot and a Seoul-vs-LA moment (in overlay text or a caption).
 
 RULES OF CONTENT
 - No product-result claims (she may show an item, never say it worked), no politics, no sensitive topics, no imitating real people.
-- Continuity: follow the weekly arc and today's beat, and build on the recent life log without contradicting it (what she wore, where she was, where the story stands). Reflect LA weather and US holidays or observances that fall on the date.
-- life_log_entry is a short factual note in English for future continuity: outfit, places, where the story stands, plus briefly the day's overlay lines so repetition stays visible later.
+- Use the recent life log only to avoid repeating outfits, places and overlay lines; there is no storyline to continue. Reflect LA weather and US holidays or observances that fall on the date.
+- life_log_entry is a short factual note in English: outfit, places and the day's overlay lines, so repetition stays visible later.
 - If the weather is "unknown", make no weather claim. Acknowledge holidays or observances lightly, with no religious or political framing, and skip them if unsure.
 
 SCHEDULE (all times are Los Angeles local time)
-Stories: 3 to 6 per day, each inside one of these slots, with at least one story in the morning slot and one in the evening slot (midday and afternoon are optional):
+Stories: exactly 3 per day, each inside one of these slots: one in the morning slot, one in the midday or afternoon slot, one in the evening slot:
 {slots}
 Story ids are story_1, story_2, ... in time order. Stories have an optional overlay_text and no caption.
 Each week has one post and two reels. Plans contain stories only: never add items with kind "feed". The week's post is made separately, outside this plan.
@@ -151,15 +150,13 @@ def plan_day(
     """Plan one day's stories; posts never come from the planner (only a pinned post, see daily.apply_pinned_post)."""
     if d.weekday() >= len(arc.beats):
         raise ClaudeError(f"invalid arc: no beat for {WEEKDAYS[d.weekday()]} ({len(arc.beats)} beats)")
-    beat = arc.beats[d.weekday()]
     reels_day = d.weekday() in arc.reels_days
     slots = "; ".join(f"{n} {a:%H:%M}-{b:%H:%M}" for n, (a, b) in STORY_SLOTS.items())
     content = (
         f"Plan the day: {WEEKDAYS[d.weekday()]} {d.isoformat()} (Los Angeles).\n"
         f"reels day: {'yes' if reels_day else 'no'}\n"
-        f"Weekly arc: {arc.title}\n"
-        f"Today's beat: {beat}\n"
-        f"Story slots: {slots} (3-6 stories, at least one in the morning and one in the evening slot)\n"
+        f"Story slots: {slots} (exactly 3 stories: morning, midday or afternoon, evening)\n"
+        "arc_beat: one short label for the day's vibe (there is no storyline).\n"
         f"LA weather: {weather or 'unknown'}\n"
         "US holidays/observances on this date: use what you know, if any.\n\n"
         f"Last 14 life-log entries (newest first):\n{_format_log(recent_log, 14)}"

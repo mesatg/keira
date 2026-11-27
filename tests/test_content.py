@@ -8,7 +8,7 @@ from keira.content import DayPlan, PlannedItem, QAResult, WeeklyArc, arc_errors,
 SCENE = Scene(
     setting="cafe", outfit="denim jacket", lighting="soft", framing="selfie", expression="smile"
 )
-STORY_TIMES = [time(8, 30), time(11, 30), time(12, 30), time(16, 0), time(20, 0)]
+STORY_TIMES = [time(8, 30), time(12, 30), time(20, 0)]
 
 
 def story(i: int, t: time, overlay: str | None = "hi") -> PlannedItem:
@@ -53,14 +53,21 @@ def test_valid_plan_has_no_violations():
     assert validate_day_plan(plan(TUESDAY, stories(), 0), post_day=False) == []
 
 
-def test_three_to_six_stories_ok_two_and_seven_not():
-    ok3 = stories([STORY_TIMES[0], STORY_TIMES[1], STORY_TIMES[4]])
-    assert validate_day_plan(plan(TUESDAY, ok3), post_day=False) == []
-    assert validate_day_plan(plan(TUESDAY, stories(STORY_TIMES + [time(20, 30)])), post_day=False) == []
-    two = stories([STORY_TIMES[0], STORY_TIMES[4]])
-    assert has(validate_day_plan(plan(TUESDAY, two), post_day=False), "3-6")
-    seven = stories(STORY_TIMES + [time(20, 30), time(20, 45)])
-    assert has(validate_day_plan(plan(TUESDAY, seven), post_day=False), "3-6")
+def test_exactly_three_stories():
+    assert validate_day_plan(plan(TUESDAY, stories()), post_day=False) == []
+    two = stories([STORY_TIMES[0], STORY_TIMES[2]])
+    assert has(validate_day_plan(plan(TUESDAY, two), post_day=False), "exactly 3")
+    four = stories(STORY_TIMES + [time(20, 30)])
+    assert has(validate_day_plan(plan(TUESDAY, four), post_day=False), "exactly 3")
+
+
+def test_overlay_must_be_one_phrase_not_two_sentences():
+    p = plan(TUESDAY, stories())
+    p.items[0].overlay_text = "found it. thrift gods"
+    assert has(validate_day_plan(p, post_day=False), "not two")
+    for ok in ("thrift gods came through", "la sunsets hit different.", "wait what?", "3.5 miles done"):
+        p.items[0].overlay_text = ok
+        assert validate_day_plan(p, post_day=False) == [], ok
 
 
 def test_midday_and_afternoon_are_optional_morning_and_evening_required():
@@ -131,7 +138,7 @@ def test_post_dump_needs_post_1():
 
 def test_story_outside_slot():
     p = valid_monday()
-    p.items[3].la_time = time(14, 0)
+    p.items[1].la_time = time(14, 0)
     assert has(validate_day_plan(p, post_day=True), "slot")
 
 

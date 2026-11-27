@@ -483,7 +483,7 @@ def create_app(
         plan = store.load_plan(settings.data_dir, d)
         items = {
             i.id: {"kind": i.kind, "la_time": i.la_time.strftime("%H:%M"), "visible": i.scene.keira_visible,
-                   "framing": i.scene.framing, "setting": i.scene.setting}
+                   "framing": i.scene.framing, "setting": i.scene.setting, "overlay": i.overlay_text}
             for i in plan.items
         } if plan else {}
         status = {

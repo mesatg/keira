@@ -23,8 +23,8 @@ def scene():
     return Scene(setting="street", outfit="denim jacket", lighting="soft", framing="selfie", expression="smile")
 
 
-def make_plan(d=MON, feed=True, stories=5, photos=3):
-    times = [time(8), time(11, 30), time(15, 30), time(19), time(20)][:stories]
+def make_plan(d=MON, feed=True, stories=3, photos=3):
+    times = [time(8), time(15, 30), time(20)][:stories]
     items = [
         PlannedItem(id=f"story_{i}", kind="story", la_time=t, scene=scene(), overlay_text=f"hi {i}")
         for i, t in enumerate(times, 1)
@@ -87,10 +87,10 @@ def go(env, claude, fal, tmp_path, today=MON):
 
 
 def test_run_day_happy_path(tmp_path, env):
-    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
-    fal = FakeGateway([render_result()] * 5)
+    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 3)
+    fal = FakeGateway([render_result()] * 3)
     report = go(env, claude, fal, tmp_path)
-    assert len(report.ready) == 5 and not report.failed
+    assert len(report.ready) == 3 and not report.failed
     items = tmp_path / "days" / "2026-10-26" / "items"
     assert Image.open(items / "story_1.png").size == (1080, 1920)
     assert fal.calls[0][1]["image_size"] == "portrait_16_9"
@@ -101,13 +101,13 @@ def test_run_day_happy_path(tmp_path, env):
 
 
 def test_run_day_resumes_without_repaying(tmp_path, env):
-    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
-    fal = FakeGateway([render_result()] * 5)
+    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 3)
+    fal = FakeGateway([render_result()] * 3)
     go(env, claude, fal, tmp_path)
     n_fal, n_claude = len(fal.calls), len(claude.calls)
     report = go(env, claude, fal, tmp_path)
     assert (len(fal.calls), len(claude.calls)) == (n_fal, n_claude)
-    assert len(report.ready) == 5
+    assert len(report.ready) == 3
 
 
 def test_qa_mirror_fix_costs_nothing(tmp_path, env):
@@ -352,11 +352,11 @@ def _pin(tmp_path, d=MON):
 
 def test_pinned_post_joins_the_day_without_rendering(tmp_path, env):
     _pin(tmp_path)
-    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 5)
-    fal = FakeGateway([render_result()] * 5)
+    claude = FakeClaude([arc(), make_plan(feed=False)] + [ok()] * 3)
+    fal = FakeGateway([render_result()] * 3)
     report = go(env, claude, fal, tmp_path)
     assert "post day" not in claude.calls[1]["content"]
-    assert len(fal.calls) == 5  # stories only
+    assert len(fal.calls) == 3  # stories only
     plan = load_plan(tmp_path, MON)
     feeds = [i for i in plan.items if i.kind == "feed"]
     assert [f.id for f in feeds] == ["post_1", "post_2"] and feeds[0].la_time == time(10)

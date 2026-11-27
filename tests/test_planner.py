@@ -30,7 +30,7 @@ def story(i: int, t: time) -> PlannedItem:
 
 def valid_plan(d: date, feed: bool) -> DayPlan:
     items = [
-        story(1, time(8, 30)), story(2, time(12, 0)), story(3, time(16, 0)), story(4, time(20, 0)),
+        story(1, time(8, 30)), story(2, time(12, 0)), story(3, time(20, 0)),
     ]
     if feed:
         for i in (1, 2, 3):
@@ -62,7 +62,7 @@ def test_plan_day_passes_context():
     text = user_text(call)
     assert "Monday 2026-10-26" in text
     assert "post day" not in text and "reels day: no" in text  # MON is the arc's post_day: still no post
-    assert "beat 0" in text and ARC.title in text
+    assert "arc_beat: one short label" in text and ARC.title not in text  # no storyline any more
     assert "sunny, 18–27°C" in text
     assert "NEWEST: found a green scarf" in text
     assert "morning" in text and "evening" in text
@@ -82,7 +82,7 @@ def test_plan_day_retries_once_on_invalid():
     assert out.date == MON
     assert len(claude.calls) == 2
     second = user_text(claude.calls[1])
-    assert "need 3-6 stories, got 2" in second
+    assert "need exactly 3 stories, got 2" in second
     assert invalid_plan(MON).model_dump_json() in second
     assert "NEWEST: found a green scarf" in second and "Monday 2026-10-26" in second
     assert claude.calls[0]["system"] == claude.calls[1]["system"]
@@ -180,9 +180,10 @@ def test_system_prompt_has_style_pov_and_narrative_rules():
     s = build_system_prompt(c)
     assert "STYLE" in s
     assert c.persona["style"] in s
-    for needle in ("keira_visible=false", "POV", "never stiff or catalog-like", "step-by-step",
-                   "poll", "post_1 always has keira_visible=true", "full body rarely"):
+    for needle in ("keira_visible=false", "POV", "never stiff or catalog-like", "No daily storyline",
+                   "mirror pose", "exactly 3 per day", "post_1 always has keira_visible=true", "full body rarely"):
         assert needle in s
+    assert "step-by-step" not in s and "cliffhanger or" not in s
     assert "2026" not in s
 
 
