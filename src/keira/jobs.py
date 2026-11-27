@@ -460,7 +460,18 @@ def run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> boo
     return with_lock(name, lambda: _run_job(name, settings, deps, now_utc))
 
 
+STORY_JOBS = ("morning", "reminder", "story_insights")
+
+
+def stories_paused(settings: Settings, now_utc: datetime) -> bool:
+    until = settings.stories_paused_until
+    return until is not None and now_utc.astimezone(TR).date() < until
+
+
 def _run_job(name: str, settings: Settings, deps: Deps, now_utc: datetime) -> None:
+    if name in STORY_JOBS and stories_paused(settings, now_utc):
+        log.info("%s skipped: stories are paused until %s", name, settings.stories_paused_until)
+        return
     if name == "produce":
         produce(settings, now_utc, run_day=deps.run_day, wa=deps.wa)
     elif name == "morning":

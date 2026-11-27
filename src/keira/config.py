@@ -1,4 +1,4 @@
-from datetime import time
+from datetime import date, time
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     admin_token: str = ""
     apify_token: str = ""
     publish_posts: bool = False
+    # No story planning, story messages or story insights before this date (posts still publish).
+    stories_paused_until: date | None = None
 
 # Reels production limits.
 REEL_CAP_USD = 5.0

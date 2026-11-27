@@ -152,6 +152,8 @@ def run_day(
 ) -> DayReport:
     today = spend_day(today)
     data_dir = settings.data_dir
+    if settings.stories_paused_until is not None and d < settings.stories_paused_until:
+        return _post_only_day(d, settings, load_pinned_post(data_dir, d), guard, today)
     ws = week_start(d)
     arc = load_arc(data_dir, ws)
     if arc is None:
@@ -202,6 +204,20 @@ def run_day(
     (out / "summary_tr.md").write_text(
         summary_tr(plan, report, arc_title=arc.title), encoding="utf-8"
     )
+    return report
+
+
+def _post_only_day(d: date, settings, pinned: list[PlannedItem] | None, guard: BudgetGuard, today: date) -> DayReport:
+    """Stories are paused: nothing is planned or paid for; a pinned (chat-approved) post still joins the day."""
+    report = DayReport(date=d)
+    if pinned is None:
+        return report
+    plan = DayPlan(date=d, arc_beat="stories paused", items=[], life_log_entry="")
+    plan = apply_pinned_post(settings.data_dir, d, plan, pinned)
+    statuses = item_status(settings.data_dir, d)
+    report.ready = [i.id for i in plan.items if statuses.get(i.id, {}).get("status") == "ready"]
+    report.spend_today = guard.day_spend(today)
+    report.month_spend = guard.month_spend(today)
     return report
 
 
