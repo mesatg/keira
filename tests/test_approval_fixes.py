@@ -33,7 +33,7 @@ def test_published_item_is_refused(tmp_path):
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "reject:2026-11-04:story_1")
     approval.handle_incoming(tmp_path, wa, "button", "regen:2026-11-04:story_1")
-    assert wa.sent == [("send_text", ("Zaten paylaşıldı",))] * 2
+    assert wa.sent == [("send_text", ("Zaten paylaşıldı efendim",))] * 2
 
 
 def test_regen_button_marks_decision_and_pending_is_per_item(tmp_path):

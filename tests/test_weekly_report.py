@@ -71,3 +71,11 @@ def test_media_watch_tells_about_a_new_reel_once_and_skips_the_first_run(tmp_pat
 
 def test_report_jobs_are_scheduled():
     assert "weekly_report" in jobs.SCHEDULED_EXTRA and "media_watch" in jobs.SCHEDULED_EXTRA
+
+
+def test_weekly_summary_addresses_the_user_as_efendim(tmp_path):
+    ig = Insights()
+    ig.media = [media(1, "REELS")]
+    wa = FakeWhatsApp()
+    jobs.weekly_report(settings_for(tmp_path), ig, wa, NOW)
+    assert wa.sent[0][1][2][1].endswith("efendim")

@@ -83,7 +83,7 @@ def test_approve_all_marks_every_ready_story(tmp_path):
     st = store.item_status(tmp_path, D)
     assert st["story_1"]["decision"] == st["story_2"]["decision"] == "approved"
     assert "decision" not in st["post_1"]  # posts are approved in chat
-    assert wa.sent == [("send_text", ("✅ Onaylandı",))]
+    assert wa.sent == [("send_text", ("✅ Onaylandı efendim",))]
 
 
 def test_reject_single_item(tmp_path):
@@ -92,7 +92,7 @@ def test_reject_single_item(tmp_path):
     post(client, payload("reject:2026-11-04:story_2"))
     st = store.item_status(tmp_path, D)
     assert st["story_2"]["decision"] == "rejected" and "decision" not in st["story_1"]
-    assert wa.sent == [("send_text", ("❌ Reddedildi",))]
+    assert wa.sent == [("send_text", ("❌ Reddedildi efendim",))]
 
 
 def test_malformed_button_is_ignored(tmp_path):
@@ -111,7 +111,7 @@ def test_regen_then_note_text_triggers_run_regen(tmp_path):
     assert regen == [D]
     assert "story_1" not in store.item_status(tmp_path, D)
     assert store.load_plan(tmp_path, D).items[0].scene.setting.endswith("creator note: daha güneşli olsun")
-    assert wa.sent[-1] == ("send_text", ("🔄 Yeniden üretiliyor…",))
+    assert wa.sent[-1] == ("send_text", ("🔄 Yeniden üretiliyor efendim…",))
     post(client, payload("başka bir şey", kind="text"))  # nothing pending any more
     assert regen == [D]
 

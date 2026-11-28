@@ -98,7 +98,7 @@ def test_replies_reflect_what_was_applied(tmp_path):
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "approve_all:2026-11-04")
     approval.handle_incoming(tmp_path, wa, "button", "approve:2026-11-04:story_9")
-    assert wa.sent == [("send_text", ("Değişiklik yok",))] * 2
+    assert wa.sent == [("send_text", ("Değişiklik yok efendim",))] * 2
 
 
 def test_uncertain_publish_items_cannot_be_changed(tmp_path):
@@ -112,7 +112,7 @@ def test_uncertain_publish_items_cannot_be_changed(tmp_path):
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "regen:2026-11-04:story_1")
     approval.handle_incoming(tmp_path, wa, "button", "reject:2026-11-04:story_2")
-    assert wa.sent == [("send_text", ("Paylaşım durumu belirsiz, Instagram'dan kontrol et",))] * 2
+    assert wa.sent == [("send_text", ("Paylaşım durumu belirsiz, Instagram'dan kontrol eder misiniz efendim",))] * 2
 
 
 def test_run_regen_is_called_outside_the_publish_lock(tmp_path):

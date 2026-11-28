@@ -69,9 +69,11 @@ def _alert(wa, what: str, why: str) -> None:
     outside that window, so a text-only alert can vanish without an error. The approved template goes
     first; plain text is the fallback when the template call itself fails.
     """
+    if "efendim" not in why.lower():
+        why = f"{why} efendim"  # Şükrü always addresses the user as efendim
     params = [_template_param(what), _template_param(why)]
     if not _safe("alert template", lambda: wa.send_template(ALERT_TEMPLATE, "tr", params)):
-        _safe("alert", lambda: wa.send_text(f"⚠️ Efendim, {what} tamamlanamadı: {why}"))
+        _safe("alert", lambda: wa.send_text(f"⚠️ {what} tamamlanamadı: {why}"))
 
 
 def describe_failure(e: Exception) -> str:
@@ -145,7 +147,7 @@ def reminder(settings: Settings, wa, now_utc: datetime) -> None:
     ready = _ready_items(settings.data_dir, d)
     if not ready or any(e.get("decision") for e in ready.values()):
         return
-    _safe("reminder text", lambda: wa.send_text("⏰ Bugünün içeriği hâlâ onay bekliyor."))
+    _safe("reminder text", lambda: wa.send_text("⏰ Efendim, bugünün içeriği hâlâ onay bekliyor."))
     _safe("reminder buttons", lambda: wa.send_buttons("Onay", _approval_buttons(d)))
 
 
@@ -514,8 +516,8 @@ def weekly_report(settings: Settings, ig, wa, now_utc: datetime) -> None:
         if best_stats.get("views"):
             top += f" {_num(best_stats['views'])} görüntülenme"
         parts.append(f"{top} {best.get('permalink', '')}".strip())
-        summary = " · ".join(parts)
-    notify.send(wa, notify.WEEKLY_TEMPLATE, [period, summary], f"📊 Haftalık özet ({period}): {summary}")
+        summary = " · ".join(parts) + ", efendim"
+    notify.send(wa, notify.WEEKLY_TEMPLATE, [period, summary], f"📊 Haftalık özet ({period}): {summary}")  # summary ends with "efendim"
 
 
 def media_watch(settings: Settings, ig, wa, now_utc: datetime) -> None:

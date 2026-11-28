@@ -12,9 +12,9 @@ from keira.schedule import TR, to_tr
 from keira.whatsapp import WhatsAppError
 
 log = logging.getLogger(__name__)
-ALREADY_PUBLISHED = "Zaten paylaşıldı"
-UNCERTAIN_MSG = "Paylaşım durumu belirsiz, Instagram'dan kontrol et"
-NOTHING_CHANGED = "Değişiklik yok"
+ALREADY_PUBLISHED = "Zaten paylaşıldı efendim"
+UNCERTAIN_MSG = "Paylaşım durumu belirsiz, Instagram'dan kontrol eder misiniz efendim"
+NOTHING_CHANGED = "Değişiklik yok efendim"
 SUNDAY_NOTE = "📌 Bugün post ve videolarla ilgilenmeniz gerekiyor efendim."
 SUNDAY_NOTE_SENT = "sunday_note_sent"
 
@@ -348,7 +348,7 @@ def handle_incoming(
             decision: Decision = "rejected" if action == "reject" else "approved"
             applied, refused = apply_decision(data_dir, d, item_id, decision)
             if applied:
-                _reply(wa, "❌ Reddedildi" if decision == "rejected" else "✅ Onaylandı")
+                _reply(wa, "❌ Reddedildi efendim" if decision == "rejected" else "✅ Onaylandı efendim")
                 _send_sunday_note(data_dir, wa, d, now)
             else:
                 _reply(wa, _refusal_text(data_dir, d, refused))
@@ -367,7 +367,7 @@ def handle_incoming(
                 return None
             set_pending(data_dir, d, item_id, now)  # first, so a crash cannot strand the decision
             store.update_item(data_dir, d, item_id, decision="regenerate")
-            _reply(wa, "🔄 Yeniden üretiliyor… Not eklemek için şimdi yazın, yoksa 'yok' yazın.")
+            _reply(wa, "🔄 Yeniden üretiliyor efendim. Not eklemek için şimdi yazın, yoksa 'yok' yazın.")
             _send_sunday_note(data_dir, wa, d, now)
         return None
     with _PENDING_LOCK:
@@ -384,5 +384,5 @@ def handle_incoming(
     if not applied:
         _reply(wa, _refusal_text(data_dir, d, refused))
         return None
-    _reply(wa, "🔄 Yeniden üretiliyor…")
+    _reply(wa, "🔄 Yeniden üretiliyor efendim…")
     return d

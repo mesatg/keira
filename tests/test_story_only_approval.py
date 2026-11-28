@@ -145,16 +145,16 @@ def test_sunday_note_after_the_reply_that_completed_the_decisions(tmp_path):
     pinned_day(tmp_path, SUNDAY)
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "approve:2026-11-08:story_1", now=SUNDAY_NOON_TR)
-    assert texts(wa) == ["✅ Onaylandı"]  # story_2 still open
+    assert texts(wa) == ["✅ Onaylandı efendim"]  # story_2 still open
     approval.handle_incoming(tmp_path, wa, "button", "reject:2026-11-08:story_2", now=SUNDAY_NOON_TR)
-    assert texts(wa) == ["✅ Onaylandı", "❌ Reddedildi", SUNDAY_NOTE]
+    assert texts(wa) == ["✅ Onaylandı efendim", "❌ Reddedildi efendim", SUNDAY_NOTE]
 
 
 def test_sunday_note_after_approve_all_is_sent_once(tmp_path):
     make_day(tmp_path, SUNDAY)
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "approve_all:2026-11-08", now=SUNDAY_NOON_TR)
-    assert texts(wa) == ["✅ Onaylandı", SUNDAY_NOTE]
+    assert texts(wa) == ["✅ Onaylandı efendim", SUNDAY_NOTE]
     approval.handle_incoming(tmp_path, wa, "button", "reject:2026-11-08:story_1", now=SUNDAY_NOON_TR)
     approval.handle_incoming(tmp_path, wa, "button", "approve_all:2026-11-08", now=SUNDAY_NOON_TR)
     assert texts(wa).count(SUNDAY_NOTE) == 1
@@ -188,14 +188,14 @@ def test_sunday_note_retried_when_its_send_failed(tmp_path):
     approval.handle_incoming(tmp_path, FailsOnNote(), "button", "approve_all:2026-11-08", now=SUNDAY_NOON_TR)
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "approve:2026-11-08:story_1", now=SUNDAY_NOON_TR)
-    assert texts(wa) == ["✅ Onaylandı", SUNDAY_NOTE]
+    assert texts(wa) == ["✅ Onaylandı efendim", SUNDAY_NOTE]
 
 
 def test_no_sunday_note_on_a_weekday(tmp_path):
     make_day(tmp_path)
     wa = FakeWhatsApp()
     approval.handle_incoming(tmp_path, wa, "button", "approve_all:2026-11-04", now=WED_NOON_TR)
-    assert texts(wa) == ["✅ Onaylandı"]
+    assert texts(wa) == ["✅ Onaylandı efendim"]
 
 
 def test_no_sunday_note_for_a_sunday_decided_on_another_day(tmp_path):
@@ -204,7 +204,7 @@ def test_no_sunday_note_for_a_sunday_decided_on_another_day(tmp_path):
     approval.handle_incoming(
         tmp_path, wa, "button", "approve_all:2026-11-08", now=SUNDAY_NOON_TR + timedelta(days=1)
     )
-    assert texts(wa) == ["✅ Onaylandı"]
+    assert texts(wa) == ["✅ Onaylandı efendim"]
 
 
 def test_no_sunday_note_while_a_story_is_undecided(tmp_path):
