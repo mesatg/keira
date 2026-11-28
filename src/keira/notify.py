@@ -2,7 +2,9 @@
 
 Meta drops free-form text silently when the user has not written in 24 hours, and with stories paused the user
 rarely writes, so reports and share notices go through Utility templates the user created in WhatsApp Manager:
-- keira_weekly: "📊 Keira haftalık özeti ({{1}}): {{2}}" + blank line + "— Şükrü"
+- keira_weekly: "Keira hesabınız için haftalık hesap raporu oluşturuldu." / "Rapor dönemi: {{1}}" /
+  "Hesap etkinliği: {{2}}" / "Bu bildirimi hesabınızdaki haftalık rapor ayarı nedeniyle alıyorsunuz." + "— Şükrü"
+  (Meta's pre-check flagged the shorter summary-style wordings; the account-notification wording passed)
 - keira_update: "📢 Keira hesabında yeni paylaşım: {{1}}. {{2}}" + blank line + "— Şükrü"
 """
 
