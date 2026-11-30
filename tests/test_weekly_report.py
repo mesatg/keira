@@ -79,3 +79,14 @@ def test_weekly_summary_addresses_the_user_as_efendim(tmp_path):
     wa = FakeWhatsApp()
     jobs.weekly_report(settings_for(tmp_path), ig, wa, NOW)
     assert wa.sent[0][1][2][1].endswith("efendim")
+
+
+def test_scheduled_report_jobs_run_through_run_job(tmp_path):
+    """The scheduler calls run_job; every scheduled job needs its lock (a missing one crashed both jobs live)."""
+    ig, wa = Insights(), FakeWhatsApp()
+    ig.media = [media(1, "REELS")]
+    deps = jobs.Deps(wa=wa, ig=ig, run_day=lambda d: None, run_regen=lambda d: None)
+    s = settings_for(tmp_path)
+    assert jobs.run_job("weekly_report", s, deps, NOW) is True
+    assert jobs.run_job("media_watch", s, deps, NOW) is True
+    assert wa.sent and wa.sent[0][1][0] == notify.WEEKLY_TEMPLATE

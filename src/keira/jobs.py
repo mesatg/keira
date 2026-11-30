@@ -544,6 +544,7 @@ def media_watch(settings: Settings, ig, wa, now_utc: datetime) -> None:
 
 
 SCHEDULED_EXTRA = ("weekly_report", "media_watch")
+_LOCKS.update({name: threading.Lock() for name in SCHEDULED_EXTRA})  # run_job locks every scheduled job
 STORY_JOBS = ("morning", "reminder", "story_insights")
 
 
