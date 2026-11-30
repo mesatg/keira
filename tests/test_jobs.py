@@ -403,3 +403,10 @@ def test_morning_without_ready_items_alerts_via_template_then_summary(tmp_path):
     jobs.morning(settings_for(tmp_path), wa, utc(2026, 11, 4, 7))
     assert wa.sent[0][0] == "send_template" and wa.sent[0][1][0] == "keira_alert"
     assert wa.sent[-1] == ("send_text", ("HATA OZET",))
+
+
+def test_admin_run_starts_the_weekly_report(tmp_path):
+    client, _ = admin_client(tmp_path)
+    ok = client.post("/admin/run/weekly_report", headers={"Authorization": "Bearer adm"})
+    assert ok.status_code == 200 and ok.json()["job"] == "weekly_report"
+    assert client.post("/admin/run/media_watch", headers={"Authorization": "Bearer adm"}).status_code == 200

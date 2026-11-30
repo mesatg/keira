@@ -462,10 +462,10 @@ def create_app(
 
     @app.post("/admin/run/{job}", dependencies=[Depends(require_admin)])
     def admin_run(job: str, background: BackgroundTasks) -> dict:
-        if job not in jobs.JOB_NAMES:
+        if job not in (*jobs.JOB_NAMES, *jobs.SCHEDULED_EXTRA):
             raise HTTPException(status_code=404)
         needs = {"produce": deps.run_day, "publish": deps.ig, "refresh_ig_token": deps.ig, "story_insights": deps.ig,
-                 "trend_scan": deps.scan}
+                 "trend_scan": deps.scan, "weekly_report": deps.ig, "media_watch": deps.ig}
         if job in needs and needs[job] is None:
             raise HTTPException(status_code=503, detail="job not configured")
         if jobs.is_running(job):
