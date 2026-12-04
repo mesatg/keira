@@ -51,7 +51,8 @@ def _safe(label: str, action: Callable[[], object]) -> bool:
         return False
 
 
-# Utility template, body: "⚠️ Keira hesabındaki {{1}} işlemi tamamlanamadı. Sebep: {{2}}" + blank line + "— Şükrü"
+# Utility template, body: "⚠️ Keira hesabındaki {{1}} işlemi tamamlanamadı. Sebep: {{2}}"
+# (the "— Şükrü" signature line was removed from all three templates on 2026-12-05 at the user's request)
 ALERT_TEMPLATE = "keira_alert"
 _TEMPLATE_PARAM_MAX = 400
 
